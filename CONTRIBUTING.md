@@ -30,7 +30,8 @@ Before you push, run what CI runs:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build --target wasm32-unknown-unknown -p anoomark-core -p anoomark-zpl
+cargo build --target wasm32-unknown-unknown -p anoomark-core -p anoomark-zpl -p anoomark-d365
+bash examples/d365/demo.sh
 ```
 
 `cargo deny check` (licenses and advisories) also runs in CI. Install it with `cargo install cargo-deny` to run it locally.

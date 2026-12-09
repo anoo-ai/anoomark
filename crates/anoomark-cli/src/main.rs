@@ -55,6 +55,22 @@ enum Cmd {
         /// ZPL file, or `-` for stdin.
         zpl: PathBuf,
     },
+    /// Run a printer emulator: accept ZPL on a raw TCP port and save each
+    /// label as .zpl and a .svg preview. No hardware needed for demos and tests.
+    Emulate {
+        /// Address to listen on.
+        #[arg(long, default_value = "127.0.0.1:9100")]
+        listen: String,
+        /// Directory for received labels.
+        #[arg(short, long, default_value = "printed")]
+        out: PathBuf,
+        /// Emulated printer resolution in dots per inch.
+        #[arg(long, default_value_t = 203)]
+        dpi: u32,
+    },
+    /// Dynamics 365 connector tools.
+    #[command(subcommand)]
+    D365(D365Cmd),
     /// Send ZPL to a network printer's raw port (usually 9100).
     Send {
         /// ZPL file, or `-` for stdin.
@@ -63,6 +79,77 @@ enum Cmd {
         #[arg(long)]
         printer: String,
     },
+}
+
+#[derive(Subcommand)]
+enum D365Cmd {
+    /// Send a request exactly as D365's external label service would,
+    /// substituting $label.printer$, $label.body$, $label.body:base64$ and
+    /// layout fields. Use it to test an agent without a D365 environment.
+    Simulate {
+        /// Agent URL, e.g. http://127.0.0.1:8080/v1/connectors/d365/print
+        #[arg(long)]
+        url: String,
+        /// Label print service printer name.
+        #[arg(long)]
+        printer: String,
+        /// Label layout file (ZPL, or a JSON fragment for variable layouts).
+        #[arg(long)]
+        layout: PathBuf,
+        /// Layout field value, repeatable: --field LicensePlateId=LP0001
+        #[arg(long = "field", value_name = "NAME=VALUE")]
+        fields: Vec<String>,
+        /// Operation body template. Defaults to the recommended envelope for
+        /// the layout type (ZPL or variables).
+        #[arg(long)]
+        operation: Option<PathBuf>,
+        /// Environment variable holding the secret for `Authorization: Bearer`.
+        #[arg(long, default_value = "ANOOMARK_SECRET")]
+        secret_env: String,
+        /// Print the request instead of sending it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+fn emulate(listen: &str, out: &std::path::Path, dpi: u32) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let listener =
+        std::net::TcpListener::bind(listen).with_context(|| format!("binding {listen}"))?;
+    eprintln!(
+        "printer emulator listening on {} ({dpi} dpi), saving to {}",
+        listener.local_addr()?,
+        out.display()
+    );
+    let mut n = 0u64;
+    for conn in listener.incoming() {
+        let mut conn = match conn {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("accept failed: {e}");
+                continue;
+            }
+        };
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
+        let mut buf = Vec::new();
+        if let Err(e) = conn.read_to_end(&mut buf) {
+            eprintln!("read failed: {e}");
+        }
+        let text = String::from_utf8_lossy(&buf);
+        for label in text.split_inclusive("^XZ").filter(|l| l.contains("^XA")) {
+            n += 1;
+            let stem = out.join(format!("label-{n:05}"));
+            std::fs::write(stem.with_extension("zpl"), label)?;
+            let rendered = anoomark_zpl::render(label, dpi);
+            std::fs::write(stem.with_extension("svg"), rendered.to_svg())?;
+            eprintln!(
+                "printed label {n} -> {}.svg ({} warnings)",
+                stem.display(),
+                rendered.warnings.len()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn read_input(p: &PathBuf) -> Result<String> {
@@ -120,6 +207,56 @@ fn main() -> Result<()> {
                 bail!("{} warning(s)", label.warnings.len());
             }
             println!("ok");
+        }
+        Cmd::Emulate { listen, out, dpi } => emulate(&listen, &out, dpi)?,
+        Cmd::D365(D365Cmd::Simulate {
+            url,
+            printer,
+            layout,
+            fields,
+            operation,
+            secret_env,
+            dry_run,
+        }) => {
+            let layout = read_input(&layout)?;
+            let operation_body = match operation {
+                Some(p) => read_input(&p)?,
+                None if layout.contains("^XA") => anoomark_d365::ZPL_OPERATION_BODY.to_string(),
+                None => anoomark_d365::VARIABLES_OPERATION_BODY.to_string(),
+            };
+            let mut map = std::collections::BTreeMap::new();
+            for f in fields {
+                let (k, v) = f.split_once('=').context("--field expects NAME=VALUE")?;
+                map.insert(k.to_string(), v.to_string());
+            }
+            let secret = std::env::var(&secret_env).unwrap_or_default();
+            let body = anoomark_d365::simulate(&anoomark_d365::Simulation {
+                operation_body,
+                layout,
+                fields: map,
+                printer,
+                secret: secret.clone(),
+            });
+            if dry_run {
+                println!("POST {url}\nAuthorization: Bearer ***\nContent-Type: application/json\n\n{body}");
+                return Ok(());
+            }
+            let mut req = ureq::post(&url).header("Content-Type", "application/json");
+            if !secret.is_empty() {
+                req = req.header("Authorization", &format!("Bearer {secret}"));
+            }
+            let resp = req
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .send(&body)?;
+            let status = resp.status();
+            let text = resp.into_body().read_to_string()?;
+            println!("HTTP {status}: {text}");
+            // D365 treats only HTTP 200 as success.
+            if status != 200 {
+                bail!("D365 would log this request as failed");
+            }
         }
         Cmd::Send { zpl, printer } => {
             let body = read_input(&zpl)?;

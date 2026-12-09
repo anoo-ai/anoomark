@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 ANOO Intelligence, LLC
+
+//! One worker per printer. Jobs for a printer print strictly in order: if
+//! the printer is unreachable, the head job is retried with exponential
+//! backoff and later jobs wait behind it, so a label sequence never prints
+//! out of order.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::config::PrinterConfig;
+use crate::job::{now_ms, Job, JobState};
+use crate::spool::Spool;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Finished jobs kept in memory for status queries.
+const KEEP_FINISHED: usize = 1000;
+
+/// Health of a printer as seen by the agent.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PrinterStatus {
+    /// `unknown` until the first attempt, then `online` or `offline`.
+    pub state: &'static str,
+    /// Jobs waiting or retrying.
+    pub queued: usize,
+    /// Last successful delivery (ms since epoch).
+    pub last_success_ms: Option<u64>,
+    /// Last delivery error.
+    pub last_error: Option<String>,
+}
+
+/// Retry delay after `attempts` failures: 0.5 s, 1 s, 2 s … capped at 30 s.
+pub fn backoff(attempts: u32) -> Duration {
+    let ms = 500u64.saturating_mul(1u64 << attempts.saturating_sub(1).min(16));
+    Duration::from_millis(ms.min(30_000))
+}
+
+/// Shared queue state.
+pub struct Queue {
+    jobs: Mutex<HashMap<Uuid, Job>>,
+    finished: Mutex<std::collections::VecDeque<Uuid>>,
+    printers: HashMap<String, PrinterSlot>,
+    spool: Spool,
+    max_attempts: u32,
+}
+
+struct PrinterSlot {
+    config: PrinterConfig,
+    tx: mpsc::UnboundedSender<Uuid>,
+    status: Mutex<PrinterStatus>,
+}
+
+/// Errors from [`Queue::submit`].
+#[derive(Debug, thiserror::Error)]
+pub enum SubmitError {
+    /// No printer with that name.
+    #[error("unknown printer `{0}`")]
+    UnknownPrinter(String),
+    /// Could not persist the job.
+    #[error("could not write job to spool: {0}")]
+    Spool(#[from] std::io::Error),
+}
+
+impl Queue {
+    /// Create the queue, start one worker per printer, and resume any jobs
+    /// left in the spool.
+    pub fn start(
+        printers: &[PrinterConfig],
+        spool: Spool,
+        max_attempts: u32,
+    ) -> std::io::Result<Arc<Self>> {
+        let mut slots = HashMap::new();
+        let mut receivers = Vec::new();
+        for p in printers {
+            let (tx, rx) = mpsc::unbounded_channel();
+            slots.insert(
+                p.name.clone(),
+                PrinterSlot {
+                    config: p.clone(),
+                    tx,
+                    status: Mutex::new(PrinterStatus {
+                        state: "unknown",
+                        ..Default::default()
+                    }),
+                },
+            );
+            receivers.push((p.name.clone(), rx));
+        }
+        let pending = spool.load()?;
+        let q = Arc::new(Self {
+            jobs: Mutex::new(HashMap::new()),
+            finished: Mutex::new(Default::default()),
+            printers: slots,
+            spool,
+            max_attempts,
+        });
+        for (name, rx) in receivers {
+            tokio::spawn(worker(q.clone(), name, rx));
+        }
+        for mut job in pending {
+            if !q.printers.contains_key(&job.printer) {
+                tracing::warn!(job = %job.id, printer = %job.printer, "spooled job for unknown printer; leaving it in the spool");
+                continue;
+            }
+            tracing::info!(job = %job.id, printer = %job.printer, "resuming spooled job");
+            job.state = JobState::Queued;
+            q.enqueue(job);
+        }
+        Ok(q)
+    }
+
+    /// Printer configuration by name.
+    pub fn printer(&self, name: &str) -> Option<&PrinterConfig> {
+        self.printers.get(name).map(|s| &s.config)
+    }
+
+    /// Persist and enqueue a job; returns once it is durable.
+    pub fn submit(&self, job: Job) -> Result<Uuid, SubmitError> {
+        if !self.printers.contains_key(&job.printer) {
+            return Err(SubmitError::UnknownPrinter(job.printer));
+        }
+        self.spool.save(&job)?;
+        let id = job.id;
+        self.enqueue(job);
+        Ok(id)
+    }
+
+    fn enqueue(&self, job: Job) {
+        let (id, printer) = (job.id, job.printer.clone());
+        self.jobs.lock().unwrap().insert(id, job);
+        let slot = &self.printers[&printer];
+        slot.status.lock().unwrap().queued += 1;
+        let _ = slot.tx.send(id);
+    }
+
+    /// Snapshot of a job.
+    pub fn job(&self, id: Uuid) -> Option<Job> {
+        self.jobs.lock().unwrap().get(&id).cloned()
+    }
+
+    /// Snapshot of all printers and their status, sorted by name.
+    pub fn printers(&self) -> Vec<(PrinterConfig, PrinterStatus)> {
+        let mut v: Vec<_> = self
+            .printers
+            .values()
+            .map(|s| (s.config.clone(), s.status.lock().unwrap().clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        v
+    }
+
+    fn update(&self, id: Uuid, f: impl FnOnce(&mut Job)) -> Option<Job> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let job = jobs.get_mut(&id)?;
+        f(job);
+        Some(job.clone())
+    }
+
+    fn finish(&self, id: Uuid) {
+        let mut fin = self.finished.lock().unwrap();
+        fin.push_back(id);
+        while fin.len() > KEEP_FINISHED {
+            if let Some(old) = fin.pop_front() {
+                self.jobs.lock().unwrap().remove(&old);
+            }
+        }
+    }
+}
+
+async fn send(address: &str, payload: &[u8]) -> std::io::Result<()> {
+    let mut s = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
+    tokio::time::timeout(WRITE_TIMEOUT, async {
+        s.write_all(payload).await?;
+        s.flush().await?;
+        s.shutdown().await
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out"))?
+}
+
+async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uuid>) {
+    let slot = &q.printers[&name];
+    let address = slot.config.address.clone();
+    while let Some(id) = rx.recv().await {
+        while let Some(job) = q.update(id, |j| {
+            j.state = JobState::Printing;
+            j.attempts += 1;
+        }) {
+            match send(&address, job.payload.as_bytes()).await {
+                Ok(()) => {
+                    let job = q.update(id, |j| {
+                        j.state = JobState::Done;
+                        j.last_error = None;
+                    });
+                    if let Some(job) = job {
+                        if let Err(e) = q.spool.remove(&job) {
+                            tracing::error!(job = %id, "could not remove printed job from spool: {e}");
+                        }
+                    }
+                    let mut st = slot.status.lock().unwrap();
+                    st.state = "online";
+                    st.queued = st.queued.saturating_sub(1);
+                    st.last_success_ms = Some(now_ms());
+                    drop(st);
+                    tracing::info!(job = %id, printer = %name, "printed");
+                    q.finish(id);
+                    break;
+                }
+                Err(e) => {
+                    let msg = format!("{address}: {e}");
+                    {
+                        let mut st = slot.status.lock().unwrap();
+                        st.state = "offline";
+                        st.last_error = Some(msg.clone());
+                    }
+                    let give_up = q.max_attempts > 0 && job.attempts >= q.max_attempts;
+                    let job = q.update(id, |j| {
+                        j.state = if give_up {
+                            JobState::Failed
+                        } else {
+                            JobState::Retrying
+                        };
+                        j.last_error = Some(msg.clone());
+                    });
+                    if give_up {
+                        tracing::error!(job = %id, printer = %name, attempts = job.as_ref().map(|j| j.attempts), "giving up: {msg}");
+                        if let Some(job) = &job {
+                            let _ = q.spool.fail(job);
+                        }
+                        let mut st = slot.status.lock().unwrap();
+                        st.queued = st.queued.saturating_sub(1);
+                        drop(st);
+                        q.finish(id);
+                        break;
+                    }
+                    if let Some(job) = &job {
+                        let _ = q.spool.save(job);
+                    }
+                    let wait = backoff(job.map_or(1, |j| j.attempts));
+                    tracing::warn!(job = %id, printer = %name, "print failed, retrying in {wait:?}: {msg}");
+                    tokio::time::sleep(wait).await;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        assert_eq!(backoff(1), Duration::from_millis(500));
+        assert_eq!(backoff(2), Duration::from_secs(1));
+        assert_eq!(backoff(4), Duration::from_secs(4));
+        assert_eq!(backoff(50), Duration::from_secs(30));
+    }
+}

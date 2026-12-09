@@ -42,7 +42,27 @@ anoomark lint label.zpl
 
 # Send to a network printer's raw port
 anoomark send label.zpl --printer 192.168.1.50:9100
+
+# No printer? Run the emulator: it saves every label it receives as ZPL + SVG
+anoomark emulate --listen 127.0.0.1:9100 --out printed
 ```
+
+### Edge agent and Dynamics 365
+
+The edge agent runs next to the printers. It accepts jobs over HTTP, writes each one to disk before acknowledging it, and prints in order with retries, so labels survive printer outages and restarts.
+
+```bash
+ANOOMARK_SECRET=change-me anoomark-agent --config examples/agent.toml
+```
+
+It also serves the **Dynamics 365 Supply Chain Management external label service** endpoint. D365 can send merged ZPL, or just field values that AnooMark renders with a version-controlled template. Try the whole flow with no ERP and no printer:
+
+```bash
+bash examples/d365/demo.sh                                            # Linux / macOS
+powershell -ExecutionPolicy Bypass -File examples\d365\demo.ps1      # Windows
+```
+
+Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 
 | Capability | Status |
 |---|---|
@@ -54,14 +74,18 @@ anoomark send label.zpl --printer 192.168.1.50:9100
 | Code 128 encoder with automatic subset B/C switching | ✅ |
 | Data Matrix, rotation, text blocks, stored graphics in preview | 🔜 |
 | Core crates build for `wasm32-unknown-unknown` (browser designer, ERP extensions) | ✅ |
+| Edge agent: HTTP API, durable spool, in-order delivery with retry, printer status | ✅ |
+| Printer emulator for tests and demos | ✅ |
+| Dynamics 365 SCM external label service connector (ZPL and variable layouts) | 🧪 preview |
+| TLS in the agent, outbound-only mode, printer status over SNMP/`~HS` | 🔜 |
 
 ## Roadmap
 
 | Milestone | Scope |
 |---|---|
 | **M0: Core** (now) | Template model, ZPL compiler, ZPL previewer and linter, CLI |
-| **M1: Edge agent** | Single static Rust binary per site: print queue with store-and-forward, retries, printer discovery and status, local REST API, works offline |
-| **M2: First ERP connector** | Microsoft Dynamics 365 Supply Chain Management external label service |
+| **M1: Edge agent** (preview) | Single static Rust binary per site: print queue with store-and-forward, retries, printer status, local REST API, works offline. Next: TLS, printer discovery, richer status |
+| **M2: First ERP connector** (preview) | Microsoft Dynamics 365 Supply Chain Management external label service. Next: validation against a live D365 environment |
 | **M3: Fleet control plane** | Template registry with versioning and approvals, fleet inventory, audit log of every printed serial |
 | **M4: Designer** | Browser-based template designer (TypeScript) on top of the WASM core |
 | **M5: More languages and connectors** | Additional printer languages from public specifications, SAP connector, GS1 Digital Link and Data Matrix tooling |
@@ -87,7 +111,9 @@ flowchart LR
 |---|---|
 | [`anoomark-core`](crates/anoomark-core) | Template model, data binding, compilation to printer languages |
 | [`anoomark-zpl`](crates/anoomark-zpl) | ZPL parser, linter and SVG preview renderer; Code 128 encoder |
-| [`anoomark-cli`](crates/anoomark-cli) | The `anoomark` command-line tool |
+| [`anoomark-d365`](crates/anoomark-d365) | Dynamics 365 external label service request parsing and simulation |
+| [`anoomark-agent`](crates/anoomark-agent) | Edge agent: HTTP API, spool, per-printer queues |
+| [`anoomark-cli`](crates/anoomark-cli) | The `anoomark` command-line tool, printer emulator, D365 simulator |
 
 See [docs/architecture.md](docs/architecture.md) for design principles.
 

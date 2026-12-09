@@ -44,11 +44,11 @@ jobs:
       - run: cargo test --workspace --doc
 
   msrv:
-    name: MSRV (1.85)
+    name: MSRV (1.89)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@1.85
+      - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
 
@@ -61,7 +61,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --target wasm32-unknown-unknown -p anoomark-core -p anoomark-zpl
+      - run: cargo build --target wasm32-unknown-unknown -p anoomark-core -p anoomark-zpl -p anoomark-d365
 
   deny:
     name: licenses + advisories
@@ -84,6 +84,8 @@ jobs:
           diff /tmp/label.zpl examples/product-serial-4x2.zpl
           cargo run -q -p anoomark-cli -- preview /tmp/label.zpl -o /tmp/label.svg
           cargo run -q -p anoomark-cli -- lint /tmp/label.zpl
+      - name: D365 end to end (emulator + agent + simulated D365)
+        run: bash examples/d365/demo.sh
       - uses: actions/upload-artifact@v4
         with:
           name: label-preview

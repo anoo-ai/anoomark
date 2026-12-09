@@ -36,6 +36,14 @@ crate = "anoomark-zpl"
 allow = ["AGPL-3.0-only"]
 crate = "anoomark-cli"
 
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "anoomark-d365"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "anoomark-agent"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

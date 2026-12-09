@@ -1,0 +1,21 @@
+[package]
+name = "anoomark-d365"
+description = "Microsoft Dynamics 365 Supply Chain Management external label service connector for AnooMark."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

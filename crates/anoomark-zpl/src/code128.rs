@@ -53,7 +53,7 @@ pub fn encode_values(data: &str) -> Result<Vec<u8>, EncodeError> {
     let b = data.as_bytes();
     let mut vals = Vec::with_capacity(b.len() + 4);
     let lead = digit_run(b);
-    let mut in_c = lead >= 4 && (lead == b.len() || lead % 2 == 0);
+    let mut in_c = lead >= 4 && (lead == b.len() || lead.is_multiple_of(2));
     vals.push(if in_c { START_C } else { START_B });
 
     let mut i = 0;
@@ -70,7 +70,7 @@ pub fn encode_values(data: &str) -> Result<Vec<u8>, EncodeError> {
             let run = digit_run(&b[i..]);
             // Switching costs one symbol; it pays off for runs of 6+
             // (or 4+ that finish the data).
-            if (run >= 6 || (run >= 4 && i + run == b.len())) && run % 2 == 0 {
+            if (run >= 6 || (run >= 4 && i + run == b.len())) && run.is_multiple_of(2) {
                 vals.push(CODE_C);
                 in_c = true;
             } else {
