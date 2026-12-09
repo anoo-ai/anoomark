@@ -19,7 +19,7 @@ anoomark-zpl = { path = "crates/anoomark-zpl", version = "0.1.0-alpha.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 
