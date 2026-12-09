@@ -1,0 +1,25 @@
+# AnooMark edge agent configuration.
+# Run:  ANOOMARK_SECRET=change-me anoomark-agent --config examples/agent.toml
+
+# HTTP API address. Use 0.0.0.0:8080 to accept requests from other machines
+# (an API secret is then mandatory).
+listen = "127.0.0.1:8080"
+
+# Accepted jobs are written here before the API answers, and removed once printed.
+spool_dir = "spool"
+
+# Label templates, addressed by file name without .json.
+templates_dir = "examples/templates"
+
+# Environment variable holding the API secret (sent as "Authorization: Bearer <secret>").
+auth_secret_env = "ANOOMARK_SECRET"
+
+# Give up on a job after this many failed attempts (0 = retry forever).
+max_attempts = 20
+
+[[printers]]
+# For D365 this is the "Label print service printer name".
+name = "DOCK-01"
+# Raw TCP port of a network printer, or the AnooMark emulator ("anoomark emulate").
+address = "127.0.0.1:9100"
+dpi = 203

@@ -16,8 +16,8 @@
 | `anoomark-core` | M0 | Template model, binding, ZPL backend |
 | `anoomark-zpl` | M0 | ZPL parser, linter, SVG preview, Code 128 |
 | `anoomark-cli` | M0 | compile, preview, lint, send |
-| Edge agent | M1 | Queue with store-and-forward, printer discovery and status, local API |
-| Connectors | M2+ | D365 SCM external label service first, then SAP |
+| `anoomark-agent` | M1 preview | HTTP API, durable spool, in-order retry per printer, status |
+| `anoomark-d365` | M2 preview | D365 SCM external label service; SAP next |
 | Control plane | M3 | Template registry, approvals, fleet inventory, audit |
 | Designer | M4 | TypeScript UI over the WASM core |
 

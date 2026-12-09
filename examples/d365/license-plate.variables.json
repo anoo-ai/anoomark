@@ -1,0 +1,8 @@
+"template": "product-serial-4x2",
+"variables": {
+  "product": "$ItemName$",
+  "sku": "$ItemId$",
+  "gtin": "$GTIN$",
+  "serial": "$LicensePlateId$",
+  "lot": "$BatchId$"
+}

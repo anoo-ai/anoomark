@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 ANOO Intelligence, LLC
+
+//! # anoomark-agent
+//!
+//! The AnooMark edge agent runs next to the printers, on a small PC, VM or
+//! gateway at each site. It exposes an HTTP API, persists every accepted
+//! job before acknowledging it, and delivers jobs to printers in order with
+//! retries, so printing keeps working through printer and network outages.
+//!
+//! Connectors translate ERP requests into jobs. The first one is the
+//! Dynamics 365 Supply Chain Management external label service
+//! ([`anoomark_d365`]).
+
+pub mod api;
+pub mod config;
+pub mod job;
+pub mod queue;
+pub mod spool;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use anoomark_core::Template;
+
+/// Load every `*.json` template in `dir`, keyed by file stem.
+pub fn load_templates(dir: &std::path::Path) -> anyhow::Result<HashMap<String, Template>> {
+    let mut out = HashMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let p = entry?.path();
+        let is_template = p.extension().is_some_and(|e| e == "json")
+            && !p.to_string_lossy().ends_with(".data.json");
+        if !is_template {
+            continue;
+        }
+        let name = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let t = Template::from_json(&std::fs::read_to_string(&p)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        t.validate()
+            .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        out.insert(name, t);
+    }
+    Ok(out)
+}
+
+/// Build the application from configuration (starts the printer workers).
+pub fn build(
+    config: &config::Config,
+    secret: Option<String>,
+) -> anyhow::Result<Arc<api::AppState>> {
+    let spool = spool::Spool::open(&config.spool_dir)?;
+    let queue = queue::Queue::start(&config.printers, spool, config.max_attempts)?;
+    let templates = match &config.templates_dir {
+        Some(d) => load_templates(d)?,
+        None => HashMap::new(),
+    };
+    Ok(Arc::new(api::AppState {
+        queue,
+        templates,
+        secret,
+    }))
+}
