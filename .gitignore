@@ -1,0 +1,6 @@
+/target
+*.svg
+!examples/**/*.svg
+.DS_Store
+.idea/
+.vscode/

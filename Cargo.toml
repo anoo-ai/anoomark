@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/anoomark-core", "crates/anoomark-zpl", "crates/anoomark-cli"]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+authors = ["ANOO Intelligence, LLC <geeta@anoo.ai>"]
+repository = "https://github.com/anoo-ai/anoomark"
+homepage = "https://anoo.ai"
+keywords = ["zpl", "label", "barcode", "printing", "serialization"]
+categories = ["encoding", "rendering", "command-line-utilities"]
+
+[workspace.dependencies]
+anoomark-core = { path = "crates/anoomark-core", version = "0.1.0-alpha.0" }
+anoomark-zpl = { path = "crates/anoomark-zpl", version = "0.1.0-alpha.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+qrcode = { version = "0.14", default-features = false }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+strip = true

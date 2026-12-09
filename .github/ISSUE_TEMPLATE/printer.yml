@@ -1,0 +1,38 @@
+name: Printer compatibility report
+description: Tell us how AnooMark output behaves on a real printer or emulator.
+labels: [compatibility]
+body:
+  - type: input
+    id: printer
+    attributes:
+      label: Printer make and model
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version and print resolution (dpi)
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Printed correctly
+        - Printed with differences from the preview
+        - Did not print / error
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: The ZPL or template used, and a photo of the printed label next to the preview if you can.
+  - type: checkboxes
+    id: cleanroom
+    attributes:
+      label: Clean room
+      options:
+        - label: This report is based on my own testing and public documentation only.
+          required: true

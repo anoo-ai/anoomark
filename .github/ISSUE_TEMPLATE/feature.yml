@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest an idea or a roadmap item.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the workflow and who is affected (operators, IT, compliance…).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like AnooMark to do?
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment and scale
+      description: ERP/WMS, number of sites and printers, printer languages in use. Optional, but it helps us prioritise.

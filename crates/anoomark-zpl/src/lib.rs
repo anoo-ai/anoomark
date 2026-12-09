@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 ANOO Intelligence, LLC
+
+//! # anoomark-zpl
+//!
+//! Parse ZPL II into commands, lint it, and render a label preview as SVG
+//! without a physical printer.
+//!
+//! Command semantics come from Zebra's publicly available ZPL II
+//! Programming Guide and from symbology standards (ISO/IEC 15417 for
+//! Code 128, ISO/IEC 18004 for QR). No vendor software was inspected; see
+//! `docs/clean-room.md` in the repository.
+//!
+//! ```
+//! let zpl = "^XA^FO20,20^GB200,100,4^FS^FO40,50^A0N,30,30^FDHello^FS^XZ";
+//! let label = anoomark_zpl::render(zpl, 203);
+//! assert!(label.warnings.is_empty());
+//! let svg = label.to_svg();
+//! assert!(svg.starts_with("<svg"));
+//! ```
+
+pub mod code128;
+mod parse;
+mod render;
+mod svg;
+
+pub use parse::{parse, Command};
+pub use render::{render, Label, Shape, Warning};
