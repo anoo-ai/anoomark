@@ -210,6 +210,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                     }
                     let mut st = slot.status.lock().unwrap();
                     st.state = "online";
+                    st.last_error = None;
                     st.queued = st.queued.saturating_sub(1);
                     st.last_success_ms = Some(now_ms());
                     drop(st);

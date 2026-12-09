@@ -121,7 +121,18 @@ fn emulate(listen: &str, out: &std::path::Path, dpi: u32) -> Result<()> {
         listener.local_addr()?,
         out.display()
     );
-    let mut n = 0u64;
+    // Continue numbering after labels already in `out`, so a restarted
+    // emulator never overwrites earlier labels.
+    let mut n = std::fs::read_dir(out)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|name| {
+            name.strip_prefix("label-")?
+                .strip_suffix(".zpl")?
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0);
     for conn in listener.incoming() {
         let mut conn = match conn {
             Ok(c) => c,
