@@ -25,4 +25,9 @@ jobs:
           path-to-signatures: signatures/cla.json
           path-to-document: https://github.com/anoo-ai/anoomark/blob/main/CLA.md
           branch: cla-signatures
-          allowlist: anoo-ai,dependabot[bot]
+          # Commits written with Claude carry a "Co-Authored-By: Claude <model>"
+          # trailer, which the action treats as a committer who must sign. An
+          # AI model cannot sign a CLA or hold copyright. These entries contain
+          # spaces, so they can never match a GitHub login. Approved by the
+          # maintainer on 2026-12-09.
+          allowlist: anoo-ai,dependabot[bot],Claude Opus*,Claude Sonnet*,Claude Haiku*,Claude Fable*
