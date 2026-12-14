@@ -123,7 +123,7 @@ AnooMark is built only from public specifications (printer programming guides, I
 
 ## License
 
-AnooMark is dual-licensed:
+Copyright (c) 2026 ANOO Intelligence, LLC. AnooMark is dual-licensed (see [NOTICE](NOTICE)):
 
 - **Open source:** [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Free to use, modify and run, including in production. If you modify it and offer it to others over a network, you share your changes under the same license.
 - **Commercial:** for embedding AnooMark in proprietary products or services without AGPL obligations, see [COMMERCIAL.md](COMMERCIAL.md).

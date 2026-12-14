@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 ANOO Intelligence, LLC
+// Copyright (c) 2026 ANOO Intelligence, LLC
 
 //! Store-and-forward: every accepted job is written to disk before the API
 //! answers, and removed only after the printer has taken it. A crash or

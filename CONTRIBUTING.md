@@ -43,7 +43,7 @@ bash examples/d365/demo.sh
 - Every new source file starts with the SPDX header:
   ```rust
   // SPDX-License-Identifier: AGPL-3.0-only
-  // Copyright (C) 2026 ANOO Intelligence, LLC
+  // Copyright (c) 2026 ANOO Intelligence, LLC
   ```
   As stated in the CLA, you keep the copyright to your contribution. The header names the project's licensor.
 - New dependencies must use a license on the allow list in `deny.toml` (permissive licenses compatible with AGPL-3.0).
