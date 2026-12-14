@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 ANOO Intelligence, LLC
+// Copyright (c) 2026 ANOO Intelligence, LLC
 
 //! Golden test: the checked-in example ZPL must match what the compiler
 //! produces today. Regenerate with:

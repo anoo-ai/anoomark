@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 ANOO Intelligence, LLC
+// Copyright (c) 2026 ANOO Intelligence, LLC
 
 //! One worker per printer. Jobs for a printer print strictly in order: if
 //! the printer is unreachable, the head job is retried with exponential
