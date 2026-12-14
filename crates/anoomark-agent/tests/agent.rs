@@ -249,6 +249,10 @@ async fn retries_until_printer_comes_back_and_keeps_order() {
     }
     let got = got.lock().unwrap().clone();
     assert_eq!(got, vec!["^XA^FD1^FS^XZ", "^XA^FD2^FS^XZ", "^XA^FD3^FS^XZ"]);
+    // Back online clears the error.
+    let (_, p) = call(&app, "GET", "/v1/printers", "", true).await;
+    assert_eq!(p["printers"][0]["status"]["state"], "online");
+    assert!(p["printers"][0]["status"]["last_error"].is_null());
 }
 
 #[tokio::test]
