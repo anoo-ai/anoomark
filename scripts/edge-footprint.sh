@@ -7,7 +7,7 @@
 #
 # BIN_DIR holds `anoomark` and `anoomark-agent` (default target/release).
 # Set RUNNER to run the binaries under an emulator, for example
-#   RUNNER=qemu-arm-static bash scripts/edge-footprint.sh dist/armv7 300
+#   RUNNER=qemu-arm bash scripts/edge-footprint.sh dist/armv7 300
 # Under qemu-user the memory figures include the emulator itself, so they are
 # an upper bound, and timings say nothing about real hardware.
 set -euo pipefail

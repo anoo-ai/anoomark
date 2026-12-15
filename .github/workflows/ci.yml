@@ -73,18 +73,18 @@ jobs:
         run: |
           pip install --user "ziglang==0.13.0"
           cargo install cargo-zigbuild --locked
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
       - run: cargo zigbuild --release --locked --target $TARGET -p anoomark-cli -p anoomark-agent
       - name: D365 end to end and footprint under qemu-arm
         run: |
           bin="$PWD/target/$TARGET/release"
           mkdir -p /tmp/run
           for b in anoomark anoomark-agent; do
-            printf '#!/bin/sh\nexec qemu-arm-static %s "$@"\n' "$bin/$b" > /tmp/run/$b
+            printf '#!/bin/sh\nexec qemu-arm %s "$@"\n' "$bin/$b" > /tmp/run/$b
             chmod +x /tmp/run/$b
           done
           ANOOMARK_BIN=/tmp/run bash examples/d365/demo.sh
-          RUNNER=qemu-arm-static bash scripts/edge-footprint.sh "$bin" 300 | tee footprint.txt
+          RUNNER=qemu-arm bash scripts/edge-footprint.sh "$bin" 300 | tee footprint.txt
           { echo '### Edge agent footprint (armv7 under qemu-user: upper bound)'; echo '```'; cat footprint.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   msrv:
