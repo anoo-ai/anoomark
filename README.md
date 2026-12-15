@@ -7,7 +7,13 @@ Design a label once, keep it in Git, and print it the same way on any printer, f
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial license available](https://img.shields.io/badge/commercial%20license-available-green.svg)](COMMERCIAL.md)
 
-> **Status: pre-alpha.** The core compiler and previewer run today. APIs and the template format will change before 1.0.
+> **Status: pre-alpha.** The core compiler, previewer, edge agent and Dynamics 365 connector run today. APIs and the template format will change before 1.0.
+>
+> **Not accepting outside pull requests yet.** Issues, printer compatibility reports and feedback are very welcome. We will open up code contributions once our contributor agreement has been finalized.
+
+![Demo: simulated Dynamics 365 label requests printed by the AnooMark edge agent on an emulated printer, including a printer outage where no label is lost](docs/img/demo.gif)
+
+*A real recorded run: D365 requests are simulated and the printer is emulated. The agent spools each job to disk and retries in order, so the label sent while the printer was offline still prints. Website and early access: [anoo.ai](https://anoo.ai).*
 
 ![A serialized product label rendered by AnooMark's previewer](docs/img/product-serial-4x2.png)
 
@@ -128,11 +134,11 @@ Copyright (c) 2026 ANOO Intelligence, LLC. AnooMark is dual-licensed (see [NOTIC
 - **Open source:** [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Free to use, modify and run, including in production. If you modify it and offer it to others over a network, you share your changes under the same license.
 - **Commercial:** for embedding AnooMark in proprietary products or services without AGPL obligations, see [COMMERCIAL.md](COMMERCIAL.md).
 
-Contributions are accepted under our [Contributor License Agreement](CLA.md), which is what makes the commercial option possible. The CLA includes a commitment that every contribution stays available under an open-source license.
+Once we accept outside contributions, they will be accepted under our [Contributor License Agreement](CLA.md), which is what makes the commercial option possible. The CLA includes a commitment that every contribution stays available under an open-source license.
 
 ## Contributing
 
-We welcome issues, printer compatibility reports and pull requests. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Please follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+We welcome issues and printer compatibility reports. We are **not accepting outside pull requests yet**; see [CONTRIBUTING.md](CONTRIBUTING.md). Please follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security
 
