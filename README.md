@@ -1,4 +1,4 @@
-# AnooMark
+# AnooMark™
 
 **An open-source label control plane for mixed printer fleets.**
 Design a label once, keep it in Git, and print it the same way on any printer, from any ERP, at the edge.
