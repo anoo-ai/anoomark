@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-agent"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 dependencies = [
  "anoomark-core",
  "anoomark-d365",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-cli"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 dependencies = [
  "anoomark-core",
  "anoomark-d365",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-core"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-d365"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-zpl"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 dependencies = [
  "qrcode",
 ]

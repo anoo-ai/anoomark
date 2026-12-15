@@ -7,7 +7,7 @@ Design a label once, keep it in Git, and print it the same way on any printer, f
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial license available](https://img.shields.io/badge/commercial%20license-available-green.svg)](COMMERCIAL.md)
 
-> **Status: pre-alpha.** The core compiler, previewer, edge agent and Dynamics 365 connector run today. APIs and the template format will change before 1.0.
+> **Status: pre-alpha (v0.1.0).** The core compiler, previewer, edge agent and Dynamics 365 connector run today. APIs and the template format will change before 1.0.
 >
 > **Not accepting outside pull requests yet.** Issues, printer compatibility reports and feedback are very welcome. We will open up code contributions once our contributor agreement has been finalized.
 
@@ -29,6 +29,15 @@ Warehouses and factories print millions of labels a day, yet labeling is still o
 - **Printing has to keep working when the network does not.** A label that cannot print stops a dock door.
 
 AnooMark treats labels like code: declarative templates, deterministic compilation, previews in CI, and a lightweight edge agent that sits next to the printers.
+
+## Install
+
+Download a release archive from [GitHub Releases](https://github.com/anoo-ai/anoomark/releases). Each one holds two programs, `anoomark` (CLI, emulator, simulators) and `anoomark-agent` (edge agent), plus an example config.
+
+- **Linux:** static binaries for x86_64, aarch64 (64-bit ARM, e.g. Raspberry Pi with a 64-bit OS) and armv7 (32-bit ARM, e.g. Raspberry Pi OS 32-bit). No dependencies.
+- **macOS** (Apple silicon and Intel) and **Windows** (x86_64).
+
+Each release lists SHA-256 checksums and a build provenance attestation (`gh attestation verify <file> --repo anoo-ai/anoomark`). The agent is about 3 MB on disk and uses a few MiB of memory; see [docs/edge-footprint.md](docs/edge-footprint.md). Or build from source with `cargo build --release` (Rust 1.89+).
 
 ## What works today
 

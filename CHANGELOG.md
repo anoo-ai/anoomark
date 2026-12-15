@@ -4,7 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
+First tagged release. Pre-alpha: APIs and the template format will change before 1.0. Tested against simulated Dynamics 365 requests and the AnooMark printer emulator only, not yet against a live D365 environment or physical printers.
+
 ### Added
+- Release binaries: static Linux builds for x86_64, aarch64 and armv7 (Raspberry Pi class boards), macOS (Apple silicon and Intel) and Windows x86_64, with SHA-256 checksums and build provenance attestations.
+- CI runs the test suite, the D365 end-to-end demo and an agent footprint measurement on native arm64 runners, and the armv7 build end to end under qemu.
+- `scripts/edge-footprint.sh` and [docs/edge-footprint.md](docs/edge-footprint.md): binary size and memory of the edge agent.
+- `examples/d365/demo.sh` accepts `ANOOMARK_BIN` to run against prebuilt binaries.
 - `anoomark-agent`: edge agent with HTTP API (`/v1/jobs`, `/v1/printers`, `/v1/jobs/{id}`), bearer-token auth, durable on-disk spool, per-printer in-order delivery with exponential backoff, resume after restart.
 - `anoomark-d365`: Dynamics 365 SCM external label service connector (ZPL and variable layouts) and a D365 request simulator.
 - `anoomark emulate`: raw-TCP printer emulator that saves labels as ZPL + SVG.
@@ -16,3 +24,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - `anoomark-zpl`: ZPL tokenizer with `^CC`/`^CT` support, SVG preview renderer (text, boxes, Code 128, QR), linter, Code 128 encoder with automatic B/C subsets.
 - `anoomark` CLI: `compile`, `preview`, `lint`, `send`.
 - WebAssembly build of the core crates in CI.
+
+[Unreleased]: https://github.com/anoo-ai/anoomark/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/anoo-ai/anoomark/releases/tag/v0.1.0

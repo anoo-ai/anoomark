@@ -4,8 +4,14 @@
 # Run from the repository root:  bash examples/d365/demo.sh
 set -euo pipefail
 
-cargo build -q --release -p anoomark-cli -p anoomark-agent
-BIN=target/release
+# Set ANOOMARK_BIN to a directory with prebuilt binaries (for example an
+# unpacked release archive) to skip the build.
+if [ -n "${ANOOMARK_BIN:-}" ]; then
+  BIN=$ANOOMARK_BIN
+else
+  cargo build -q --release -p anoomark-cli -p anoomark-agent
+  BIN=target/release
+fi
 WORK=$(mktemp -d)
 export ANOOMARK_SECRET=demo-secret
 
