@@ -3,12 +3,17 @@ name: Release
 # Pushing a tag like v0.1.0 builds every target, runs the D365 end-to-end demo
 # on each Linux build, and creates a DRAFT GitHub release with the archives and
 # SHA256SUMS. A maintainer reviews the draft and publishes it by hand.
-# Run it manually (workflow_dispatch) to build and test the archives without
-# creating a release.
+# Pull requests that touch the release setup, and manual runs
+# (workflow_dispatch), build and test the archives without creating a release.
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/edge-footprint.sh
+      - examples/d365/demo.sh
   workflow_dispatch:
 
 permissions:
