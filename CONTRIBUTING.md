@@ -2,6 +2,8 @@
 
 Thanks for helping make labeling infrastructure open. This guide covers how to report problems, propose changes, and get a pull request merged.
 
+> **We are not accepting outside pull requests yet.** Our Contributor License Agreement is still being finalized, and we will not merge code from outside contributors until it is. Until then, the best ways to help are issues, printer compatibility reports and feedback. Pull requests opened in the meantime may be closed without review; please open an issue instead.
+
 ## Ways to help
 
 - **Printer compatibility reports.** Tell us which printer, firmware and language you tested, what worked and what did not. Use the *Printer compatibility* issue form. These are as valuable as code.
