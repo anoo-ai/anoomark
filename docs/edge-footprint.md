@@ -23,16 +23,17 @@ Release build of v0.1.0 (static musl, thin LTO, stripped), measured on 2026-12-1
 | Target | How it ran | Agent binary | CLI binary | Agent RSS idle | Agent RSS after 500 jobs |
 |---|---|---|---|---|---|
 | x86_64 | natively on an x86_64 Linux VM | 3.4 MB | 1.8 MB | 2.6 MiB | 3.1 MiB |
+| aarch64 | **natively on a GitHub-hosted arm64 runner** (real Arm hardware; glibc build, 300 jobs) | 3.2 MB | 1.6 MB | 4.1 MiB | 4.6 MiB |
 | aarch64 | under `qemu-aarch64` user emulation | 3.1 MB | 1.6 MB | 15.5 MiB * | 18.3 MiB * |
 | armv7 | under `qemu-arm` user emulation | 3.0 MB | 1.6 MB | 14.3 MiB * | 15.0 MiB * |
 
 \* Under qemu-user the figure includes the emulator's own memory, so it is an upper bound, not the agent's real footprint. The emulated runs prove that the ARM binaries start, accept jobs, compile and print all 500 labels, and pass the D365 end-to-end demo. Timings under emulation say nothing about real hardware and are not reported.
 
-CI also runs the full test suite, the D365 demo and this measurement on GitHub's native arm64 runners (real Arm hardware) on every pull request; the numbers are in the job summary of the `test + footprint (linux arm64, real hardware)` job.
+CI runs the full test suite, the D365 demo and this measurement on GitHub's native arm64 runners (real Arm hardware) on every pull request; the numbers are in the job summary of the `test + footprint (linux arm64, real hardware)` job. That job uses the ordinary glibc build (dynamically linked), whose resident memory includes the shared C library; the static musl release binary is expected to be slightly smaller, as on x86_64.
 
 ## What has not been measured yet
 
-- A physical Raspberry Pi or ARM gateway. We expect real ARM numbers close to the x86_64 native ones (same code, similar pointer size for aarch64), but have not confirmed it on a board.
+- A physical Raspberry Pi or ARM gateway. The arm64 server runner shows the agent stays within a few MiB on real Arm hardware, but a board with less memory and slower storage has not been measured. armv7 has only run under emulation.
 - A real printer or a live Dynamics 365 environment. All runs above use the AnooMark printer emulator and simulated D365 requests.
 - Long-running soak tests (days) and large spool backlogs.
 
