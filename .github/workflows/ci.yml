@@ -43,6 +43,50 @@ jobs:
       - run: cargo test --workspace --all-targets
       - run: cargo test --workspace --doc
 
+  arm64:
+    name: test + footprint (linux arm64, real hardware)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets
+      - name: D365 end to end on arm64
+        run: bash examples/d365/demo.sh
+      - name: Agent footprint on arm64
+        run: |
+          bash scripts/edge-footprint.sh target/release 300 | tee footprint.txt
+          { echo '### Edge agent footprint (GitHub arm64 runner)'; echo '```'; cat footprint.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  armv7:
+    name: armv7 build + emulated end to end
+    runs-on: ubuntu-latest
+    env:
+      TARGET: armv7-unknown-linux-musleabihf
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+      - uses: Swatinem/rust-cache@v2
+      - name: Install zig, cargo-zigbuild and qemu
+        run: |
+          pip install --user "ziglang==0.13.0"
+          cargo install cargo-zigbuild --locked
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+      - run: cargo zigbuild --release --locked --target $TARGET -p anoomark-cli -p anoomark-agent
+      - name: D365 end to end and footprint under qemu-arm
+        run: |
+          bin="$PWD/target/$TARGET/release"
+          mkdir -p /tmp/run
+          for b in anoomark anoomark-agent; do
+            printf '#!/bin/sh\nexec qemu-arm %s "$@"\n' "$bin/$b" > /tmp/run/$b
+            chmod +x /tmp/run/$b
+          done
+          ANOOMARK_BIN=/tmp/run bash examples/d365/demo.sh
+          RUNNER=qemu-arm bash scripts/edge-footprint.sh "$bin" 300 | tee footprint.txt
+          { echo '### Edge agent footprint (armv7 under qemu-user: upper bound)'; echo '```'; cat footprint.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   msrv:
     name: MSRV (1.89)
     runs-on: ubuntu-latest

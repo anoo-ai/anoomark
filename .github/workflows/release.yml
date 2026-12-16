@@ -1,0 +1,166 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds every target, runs the D365 end-to-end demo
+# on each Linux build, and creates a DRAFT GitHub release with the archives and
+# SHA256SUMS. A maintainer reviews the draft and publishes it by hand.
+# Pull requests that touch the release setup, and manual runs
+# (workflow_dispatch), build and test the archives without creating a release.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/edge-footprint.sh
+      - examples/d365/demo.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: "0.13.0"
+
+jobs:
+  linux:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, arch: x86_64, qemu: "" }
+          - { target: aarch64-unknown-linux-musl, arch: aarch64, qemu: qemu-aarch64 }
+          - { target: armv7-unknown-linux-musleabihf, arch: armv7, qemu: qemu-arm }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install zig, cargo-zigbuild and qemu
+        run: |
+          pip install --user "ziglang==${ZIG_VERSION}"
+          cargo install cargo-zigbuild --locked
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+      - name: Build static binaries
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }} -p anoomark-cli -p anoomark-agent
+      - name: Package
+        id: pkg
+        run: |
+          name="anoomark-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          [ "$GITHUB_REF_TYPE" = tag ] || name="anoomark-dev-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp target/${{ matrix.target }}/release/anoomark target/${{ matrix.target }}/release/anoomark-agent "dist/$name/"
+          cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md examples/agent.toml "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "dir=dist/$name" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Test the packaged binaries (D365 demo + footprint)
+        run: |
+          bin="$PWD/${{ steps.pkg.outputs.dir }}"
+          if [ -n "${{ matrix.qemu }}" ]; then
+            # Run the target binaries under qemu-user through wrapper scripts.
+            mkdir -p /tmp/run
+            for b in anoomark anoomark-agent; do
+              printf '#!/bin/sh\nexec ${{ matrix.qemu }} %s "$@"\n' "$bin/$b" > /tmp/run/$b
+              chmod +x /tmp/run/$b
+            done
+            ANOOMARK_BIN=/tmp/run bash examples/d365/demo.sh
+            RUNNER=${{ matrix.qemu }} bash scripts/edge-footprint.sh "$bin" 300 | tee footprint.txt
+          else
+            ANOOMARK_BIN="$bin" bash examples/d365/demo.sh
+            bash scripts/edge-footprint.sh "$bin" 300 | tee footprint.txt
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat footprint.txt >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  native:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p anoomark-cli -p anoomark-agent
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          name="anoomark-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          [ "$GITHUB_REF_TYPE" = tag ] || name="anoomark-dev-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          ext=""; [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
+          cp target/${{ matrix.target }}/release/anoomark$ext target/${{ matrix.target }}/release/anoomark-agent$ext "dist/$name/"
+          cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md examples/agent.toml "dist/$name/"
+          if [ -n "$ext" ]; then
+            (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Smoke test
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          ext=""; [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
+          target/${{ matrix.target }}/release/anoomark$ext compile examples/templates/product-serial-4x2.json \
+            -d examples/templates/product-serial-4x2.data.json -o label.zpl
+          diff --strip-trailing-cr label.zpl examples/product-serial-4x2.zpl
+          target/${{ matrix.target }}/release/anoomark-agent$ext --help >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Draft GitHub release
+    if: github.ref_type == 'tag'
+    needs: [linux, native]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""; [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/* --draft $prerelease \
+            --title "AnooMark $GITHUB_REF_NAME" --notes-file .github/release-notes.md
