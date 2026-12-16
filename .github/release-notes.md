@@ -14,6 +14,7 @@ First tagged release of AnooMark, an open-source label control plane for mixed p
 | `*-armv7-unknown-linux-musleabihf.tar.gz` | Linux 32-bit ARM: Raspberry Pi with 32-bit Raspberry Pi OS, ARM gateways |
 | `*-aarch64-apple-darwin.tar.gz` / `*-x86_64-apple-darwin.tar.gz` | macOS |
 | `*-x86_64-pc-windows-msvc.zip` | Windows |
+| `anoomark-*.cdx.json`, `anoomark-agent-*.cdx.json` | CycloneDX 1.5 software bill of materials for each binary |
 
 Verify a download with `sha256sum -c SHA256SUMS --ignore-missing`, or its provenance with `gh attestation verify <file> --repo anoo-ai/anoomark`.
 

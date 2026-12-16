@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Agent: USB and shared printers. A printer `address` of `device:/dev/usb/lp0` (Linux) or `device:\\localhost\ShareName` (Windows) writes raw ZPL to the device instead of TCP port 9100.
+- `anoomark-gs1` (MIT OR Apache-2.0): GS1 Application Identifiers from GS1's Syntax Dictionary, element strings, barcode data and GS1 Digital Link URIs, with conformance tests against the GS1 Digital Link standard's examples. CLI: `anoomark gs1`.
+- Edge benchmark ([docs/benchmarks/edge-benchmark.md](docs/benchmarks/edge-benchmark.md), `scripts/edge-bench.sh`): cold start, throughput, CPU per label and memory of the release binaries on Arm, compared with published Windows label-server requirements.
+- Security and governance: coverage-guided fuzzing of the parsers ([fuzz/](fuzz/)), OpenSSF Scorecard, a CycloneDX SBOM per binary in each release, [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md).
 - Live proof-of-concept kit: [docs/poc/live-poc.md](docs/poc/live-poc.md) (D365 SCM trial to a real Zebra printer through a Cloudflare Tunnel, test plan and demo runbook), `scripts/poc/start-poc.ps1`, `scripts/poc/smoke-test.sh` and `scripts/poc/printer-setup.zpl`.
 
 ### Changed
