@@ -1,0 +1,20 @@
+[package]
+name = "anoomark-gs1"
+description = "GS1 identifiers, element strings and GS1 Digital Link URIs: build, parse and validate GTIN, SSCC, batch, serial and expiry data for GS1 barcodes and QR codes."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["gs1", "gtin", "digital-link", "barcode", "serialization"]
+categories = ["encoding", "parser-implementations"]
+include = ["src/**", "data/**", "tests/**", "README.md", "LICENSE-*", "NOTICE"]
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

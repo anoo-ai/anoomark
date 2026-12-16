@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 anoomark-core.workspace = true
 anoomark-zpl.workspace = true
+anoomark-gs1.workspace = true
 anoomark-d365.workspace = true
 ureq.workspace = true
 clap.workspace = true

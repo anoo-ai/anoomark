@@ -10,9 +10,15 @@ WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
 or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
 License for more details.
 
-Exception: the anoomark-zpl library (crates/anoomark-zpl) is licensed under
-either the Apache License 2.0 or the MIT license, at your option. See the
-LICENSE-APACHE and LICENSE-MIT files in that directory.
+Exception: the anoomark-zpl and anoomark-gs1 libraries (crates/anoomark-zpl,
+crates/anoomark-gs1) are licensed under either the Apache License 2.0 or the
+MIT license, at your option. See the LICENSE-APACHE and LICENSE-MIT files in
+those directories.
+
+crates/anoomark-gs1/data/gs1-syntax-dictionary.txt is the GS1 Barcode Syntax
+Dictionary, Copyright (c) 2020-2021 BWIPP project, (c) 2020-2021 Zint Project,
+(c) 2021-2026 GS1 AISBL, licensed under the Apache License 2.0 and shipped
+unmodified.
 
 A commercial license is also available from ANOO Intelligence, LLC;
 see COMMERCIAL.md or contact geeta@anoo.ai.

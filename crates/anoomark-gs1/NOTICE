@@ -1,0 +1,11 @@
+anoomark-gs1
+Copyright (c) 2026 ANOO Intelligence, LLC
+Licensed under the Apache License 2.0 or the MIT license, at your option.
+
+This crate includes data/gs1-syntax-dictionary.txt, the GS1 Barcode Syntax
+Dictionary, unmodified:
+  Copyright (c) 2020-2021 BWIPP project. https://bwipp.terryburton.co.uk/
+  Copyright (c) 2020-2021 Zint Project. https://zint.org.uk/
+  Copyright (c) 2021-2026 GS1 AISBL
+  Licensed under the Apache License, Version 2.0.
+  Source: https://github.com/gs1/gs1-syntax-dictionary
