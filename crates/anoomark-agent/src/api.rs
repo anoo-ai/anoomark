@@ -5,6 +5,7 @@
 //!
 //! | Method | Path | Purpose |
 //! |---|---|---|
+//! | GET | `/` | status page for people, no auth, no secrets or addresses |
 //! | GET | `/healthz` | liveness, no auth |
 //! | GET | `/v1/printers` | printers and their status |
 //! | POST | `/v1/jobs` | submit ZPL or a template + data |
@@ -107,10 +108,62 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/connectors/d365/print", post(d365_print))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
+        .route("/", get(status_page))
         .route("/healthz", get(|| async { "ok" }))
         .nest("/v1", v1)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
+}
+
+/// Escape text for HTML.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Public status page: agent version, printer names, state and queue depth.
+/// Never shows printer addresses, errors, job data or the secret.
+async fn status_page(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    let printers = st.queue.printers();
+    let queued: usize = printers.iter().map(|(_, s)| s.queued).sum();
+    let rows: String = printers
+        .iter()
+        .map(|(c, s)| {
+            format!(
+                "<tr><td>{}</td><td class=\"{}\">{}</td><td>{}</td></tr>",
+                esc(&c.name),
+                s.state,
+                s.state,
+                s.queued
+            )
+        })
+        .collect();
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnooMark agent</title>
+<style>
+body{{font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#111;background:#fff}}
+h1{{font-size:1.4rem;margin:0}} .ok{{display:inline-block;margin:.6rem 0 1.4rem;padding:.2rem .6rem;border:1px solid #111;border-radius:1rem;font-size:.9rem}}
+table{{border-collapse:collapse;width:100%}} td,th{{text-align:left;padding:.45rem .3rem;border-bottom:1px solid #ddd}}
+.online{{font-weight:600}} .offline{{text-decoration:line-through}} footer{{margin-top:2rem;font-size:.8rem;color:#555}}
+@media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}} .ok{{border-color:#eee}} td,th{{border-color:#333}} footer{{color:#aaa}}}}
+</style></head><body>
+<h1>AnooMark agent</h1>
+<div class="ok">&#9679; online &middot; v{version}</div>
+<table><tr><th>Printer</th><th>State</th><th>Queued</th></tr>{rows}</table>
+<p>{n} printer(s), {queued} job(s) waiting.</p>
+<footer>Open-source label control plane by ANOO Intelligence, LLC &middot; <a href="https://github.com/anoo-ai/anoomark">github.com/anoo-ai/anoomark</a> &middot; API under /v1 (token required)</footer>
+</body></html>"#,
+        version = env!("CARGO_PKG_VERSION"),
+        n = printers.len(),
+    );
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::response::Html(html),
+    )
 }
 
 async fn printers(State(st): State<Arc<AppState>>) -> impl IntoResponse {

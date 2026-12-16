@@ -47,10 +47,10 @@ The tunnel connects outward from the site, so no inbound firewall port is opened
 
 ### Phase B: agent and tunnel (before D365, about 30 minutes)
 
-1. Create the tunnel: Cloudflare dashboard, account that holds anoo.ai, *Zero Trust > Networks > Tunnels > Create a tunnel* (cloudflared), name `anoomark-poc`, public hostname `poc.anoo.ai` to `http://localhost:8080`. Save the token in `%LOCALAPPDATA%\AnooMark\poc\tunnel-token.txt` on the PC. Never commit it.
+1. Create the tunnel: Cloudflare dashboard, account that holds anoo.ai, *Networking > Tunnels > Create Tunnel*, name `anoomark-poc`, then *Add route > Published application*: `poc.anoo.ai` to `http://localhost:8080` (the DNS record is added for you). Do not run the dashboard's `cloudflared service install` command; the script runs the tunnel itself. Save the token in `%LOCALAPPDATA%\AnooMark\poc\tunnel-token.txt` on the PC. Never commit it.
 2. On the PC, from the repository folder:
-   `powershell -ExecutionPolicy Bypass -File scripts\poc\start-poc.ps1 -PrinterAddress <ip>:9100`
-   It downloads nothing when run from a local build, creates a random secret, writes the agent config, starts the agent and the tunnel.
+   `powershell -ExecutionPolicy Bypass -File scripts\poc\start-poc.ps1 -PrinterAddress <ip>:9100 -PublicUrl https://poc.anoo.ai -Detach`
+   It downloads nothing when run from a local build, creates a random secret, writes the agent config, starts the agent and the tunnel, and checks that the public URL answers. `-Detach` leaves both running after the script exits and prints the command to stop them. The token is passed to cloudflared in an environment variable, never on the command line, and `~/.cloudflared/config.yml` is never read. Opening `https://poc.anoo.ai/` in a browser shows a small status page (version, printers, queue).
 3. From any other machine: `ANOOMARK_SECRET=<secret> bash scripts/poc/smoke-test.sh https://poc.anoo.ai DOCK-01`. Pass: 6 of 6 checks, and two labels on the printer.
 
 At this point D365's exact request format is already exercised through the real internet path and the real printer, so the D365 day only tests D365's configuration.
