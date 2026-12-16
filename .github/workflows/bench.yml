@@ -94,7 +94,7 @@ jobs:
             echo "Release archive: $ARCHIVE_BYTES bytes"
             echo '```'; cat bench.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-${{ matrix.target }}-${{ matrix.profile }}
           path: bench-*.json
