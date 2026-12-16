@@ -187,6 +187,16 @@ fn validation_errors() {
         Error::Duplicate(_)
     ));
     assert!(matches!(bad(""), Error::Empty | Error::Syntax(_)));
+    // Found by fuzzing: non-ASCII bytes inside fixed-length barcode data.
+    assert!(matches!(bad("0109520123456é88"), Error::Syntax(_)));
+}
+
+#[test]
+fn parentheses_in_values_are_escaped_in_bracketed_form() {
+    // Found by fuzzing: an AI value that looks like another AI.
+    let m = Message::from_pairs([("01", "09520123456788"), ("10", "A(21)B")]).unwrap();
+    assert_eq!(m.to_bracketed(), "(01)09520123456788(10)A\\(21)B");
+    assert_eq!(Message::parse(&m.to_bracketed()).unwrap(), m);
 }
 
 #[test]
@@ -221,7 +231,7 @@ fn unchecked_reports_linters_not_implemented() {
 /// Random and malformed input must return an error, never panic.
 #[test]
 fn never_panics_on_garbage() {
-    let alphabet: Vec<char> = "0123456789()/?&=%#:.ABCxyz \u{1d}]d2https"
+    let alphabet: Vec<char> = "0123456789()/?&=%#:.ABCxyz \u{1d}]d2httpsé日\\"
         .chars()
         .collect();
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;

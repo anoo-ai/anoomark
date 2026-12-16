@@ -1,0 +1,22 @@
+{
+  "name": "Serialized product label, 4x2 in",
+  "width_mm": 101.6,
+  "height_mm": 50.8,
+  "fields": [
+    { "name": "product", "required": true, "max_length": 32 },
+    { "name": "sku", "required": true, "max_length": 20 },
+    { "name": "gtin", "required": true, "numeric": true, "max_length": 14 },
+    { "name": "serial", "required": true, "max_length": 20 },
+    { "name": "lot", "default": "-" },
+    { "name": "expiry", "default": "-" }
+  ],
+  "elements": [
+    { "type": "box", "x_mm": 1.5, "y_mm": 1.5, "width_mm": 98.6, "height_mm": 47.8, "thickness_mm": 0.5 },
+    { "type": "text", "x_mm": 4, "y_mm": 4, "height_mm": 5, "content": "{{product}}" },
+    { "type": "text", "x_mm": 4, "y_mm": 11, "height_mm": 3, "content": "SKU {{sku}}   LOT {{lot}}   EXP {{expiry}}" },
+    { "type": "box", "x_mm": 4, "y_mm": 15.5, "width_mm": 60, "height_mm": 0.3, "thickness_mm": 0.3 },
+    { "type": "barcode", "symbology": "code128", "x_mm": 4, "y_mm": 18, "height_mm": 14, "module_dots": 2, "content": "{{serial}}" },
+    { "type": "text", "x_mm": 4, "y_mm": 41, "height_mm": 2.5, "content": "GTIN {{gtin}}" },
+    { "type": "barcode", "symbology": "qr", "x_mm": 76, "y_mm": 18, "module_dots": 4, "content": "https://id.example.com/01/{{gtin}}/21/{{serial}}" }
+  ]
+}
