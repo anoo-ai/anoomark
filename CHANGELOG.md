@@ -9,11 +9,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - `anoomark-gs1` (MIT OR Apache-2.0): GS1 Application Identifiers from GS1's Syntax Dictionary, element strings, barcode data and GS1 Digital Link URIs, with conformance tests against the GS1 Digital Link standard's examples. CLI: `anoomark gs1`.
 - Edge benchmark ([docs/benchmarks/edge-benchmark.md](docs/benchmarks/edge-benchmark.md), `scripts/edge-bench.sh`): cold start, throughput, CPU per label and memory of the release binaries on Arm, compared with published Windows label-server requirements.
 - Security and governance: coverage-guided fuzzing of the parsers ([fuzz/](fuzz/)), OpenSSF Scorecard, a CycloneDX SBOM per binary in each release, [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md).
+- Agent: a status page at `/` (version, printer names and state, queue depth; never addresses, errors or job data).
 - Live proof-of-concept kit: [docs/poc/live-poc.md](docs/poc/live-poc.md) (D365 SCM trial to a real Zebra printer through a Cloudflare Tunnel, test plan and demo runbook), `scripts/poc/start-poc.ps1`, `scripts/poc/smoke-test.sh` and `scripts/poc/printer-setup.zpl`.
 
 ### Changed
 - `anoomark-zpl` is now licensed `MIT OR Apache-2.0` so any project can use it, and gets its own README and a robustness test (random and truncated ZPL never panics). The rest of AnooMark stays AGPL-3.0-only with a commercial option.
 - Added a `funding.json` manifest.
+
+### Fixed
+- CLI: HTTPS URLs work (`anoomark d365 simulate --url https://...` failed with "TLS required"). Uses rustls with the ring provider and Mozilla's root certificates.
 
 ## [0.1.0] - 2026-12-15
 

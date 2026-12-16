@@ -186,6 +186,12 @@ fn read_input(p: &PathBuf) -> Result<String> {
 }
 
 fn main() -> Result<()> {
+    // HTTPS for `d365 simulate` and other calls: rustls with the ring provider.
+    // ring is deprecated in rustls only for lacking post-quantum key exchange;
+    // it keeps every target (static musl, armv7, Windows) free of a C/CMake
+    // toolchain, which aws-lc-rs needs.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     match Cli::parse().cmd {
         Cmd::Compile {
             template,

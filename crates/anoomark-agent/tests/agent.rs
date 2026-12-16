@@ -105,6 +105,18 @@ async fn auth_is_required() {
     assert_eq!(body["printers"][0]["name"], "DOCK-01");
     let (s, _) = call(&app, "GET", "/healthz", "", false).await;
     assert_eq!(s, StatusCode::OK);
+
+    // Status page: public, names the printer, never leaks its address or the secret.
+    let res = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let html =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("AnooMark agent") && html.contains("DOCK-01"));
+    assert!(!html.contains("127.0.0.1") && !html.contains(SECRET));
 }
 
 #[tokio::test]
