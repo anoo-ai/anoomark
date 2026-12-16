@@ -71,6 +71,18 @@ enum Cmd {
     /// Dynamics 365 connector tools.
     #[command(subcommand)]
     D365(D365Cmd),
+    /// Check GS1 data and convert it between an element string, barcode
+    /// data and a GS1 Digital Link URI.
+    ///
+    /// Input: `(01)09520123456788(21)12345`, a Digital Link URI, or
+    /// unbracketed barcode data.
+    Gs1 {
+        /// The GS1 data.
+        input: String,
+        /// Domain (and optional path prefix) for the Digital Link URI.
+        #[arg(long, default_value = "https://id.gs1.org")]
+        base: String,
+    },
     /// Send ZPL to a network printer's raw port (usually 9100).
     Send {
         /// ZPL file, or `-` for stdin.
@@ -267,6 +279,26 @@ fn main() -> Result<()> {
             // D365 treats only HTTP 200 as success.
             if status != 200 {
                 bail!("D365 would log this request as failed");
+            }
+        }
+        Cmd::Gs1 { input, base } => {
+            let m = anoomark_gs1::Message::parse(&input)?;
+            println!("valid:          yes");
+            for e in m.elements() {
+                let title = anoomark_gs1::lookup(&e.ai).map_or("", |i| i.title.as_str());
+                println!("  {:<7} {:<20} {}", format!("({})", e.ai), title, e.value);
+            }
+            println!("element string: {}", m.to_bracketed());
+            println!(
+                "barcode data:   {}",
+                m.to_barcode_data().replace(anoomark_gs1::GS, "<GS>")
+            );
+            match m.to_digital_link(&base) {
+                Ok(uri) => println!("digital link:   {uri}"),
+                Err(e) => println!("digital link:   not possible ({e})"),
+            }
+            for (ai, check) in m.unchecked() {
+                println!("note: ({ai}) content check '{check}' not implemented, not verified");
             }
         }
         Cmd::Send { zpl, printer } => {

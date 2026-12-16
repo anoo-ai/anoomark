@@ -39,6 +39,7 @@ version = "0.1.0"
 dependencies = [
  "anoomark-core",
  "anoomark-d365",
+ "anoomark-gs1",
  "anoomark-zpl",
  "anyhow",
  "clap",
@@ -62,6 +63,13 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "anoomark-gs1"
+version = "0.1.0"
+dependencies = [
  "thiserror",
 ]
 
