@@ -1,0 +1,48 @@
+[package]
+name = "anoomark-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+anoomark-zpl = { path = "../crates/anoomark-zpl" }
+anoomark-gs1 = { path = "../crates/anoomark-gs1" }
+anoomark-core = { path = "../crates/anoomark-core" }
+serde_json = "1"
+
+# Not part of the main workspace: needs nightly and libFuzzer.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "zpl_render"
+path = "fuzz_targets/zpl_render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "code128"
+path = "fuzz_targets/code128.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gs1_parse"
+path = "fuzz_targets/gs1_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "template_compile"
+path = "fuzz_targets/template_compile.rs"
+test = false
+doc = false
+bench = false

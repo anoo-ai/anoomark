@@ -230,11 +230,13 @@ impl Message {
             .map(|e| e.value.as_str())
     }
 
-    /// Human-readable form: `(01)09520123456788(21)12345`.
+    /// Human-readable form: `(01)09520123456788(21)12345`. A `(` inside a
+    /// value is written as `\(`, as the GS1 bracketed syntax requires, so
+    /// the output always parses back to the same message.
     pub fn to_bracketed(&self) -> String {
         self.elements
             .iter()
-            .map(|e| format!("({}){}", e.ai, e.value))
+            .map(|e| format!("({}){}", e.ai, e.value.replace('(', "\\(")))
             .collect()
     }
 
@@ -577,9 +579,13 @@ fn parse_bracketed(s: &str) -> Result<Vec<Element>> {
             return Err(Error::UnknownAi(ai.to_string()));
         }
         let after = &inner[close + 1..];
-        // The value runs to the next "(<known AI>)".
+        // The value runs to the next unescaped "(<known AI>)"; "\(" is a
+        // literal parenthesis.
         let mut end = after.len();
         for (i, _) in after.match_indices('(') {
+            if after[..i].ends_with('\\') {
+                continue;
+            }
             if let Some(c) = after[i + 1..].find(')') {
                 if lookup(&after[i + 1..i + 1 + c]).is_some() {
                     end = i;
@@ -589,7 +595,7 @@ fn parse_bracketed(s: &str) -> Result<Vec<Element>> {
         }
         out.push(Element {
             ai: ai.to_string(),
-            value: after[..end].to_string(),
+            value: after[..end].replace("\\(", "("),
         });
         rest = &after[end..];
     }
@@ -597,6 +603,9 @@ fn parse_bracketed(s: &str) -> Result<Vec<Element>> {
 }
 
 fn parse_unbracketed(s: &str) -> Result<Vec<Element>> {
+    if !s.is_ascii() {
+        return Err(Error::Syntax("barcode data must be ASCII".into()));
+    }
     let mut rest = s;
     for sym in ["]C1", "]e0", "]d2", "]Q3", "]J1"] {
         if let Some(r) = rest.strip_prefix(sym) {
