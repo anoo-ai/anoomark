@@ -37,7 +37,7 @@ Download a release archive from [GitHub Releases](https://github.com/anoo-ai/ano
 - **Linux:** static binaries for x86_64, aarch64 (64-bit ARM, e.g. Raspberry Pi with a 64-bit OS) and armv7 (32-bit ARM, e.g. Raspberry Pi OS 32-bit). No dependencies.
 - **macOS** (Apple silicon and Intel) and **Windows** (x86_64).
 
-Each release lists SHA-256 checksums and a build provenance attestation (`gh attestation verify <file> --repo anoo-ai/anoomark`). The agent is about 3 MB on disk and uses a few MiB of memory; see [docs/edge-footprint.md](docs/edge-footprint.md). Or build from source with `cargo build --release` (Rust 1.89+).
+Each release lists SHA-256 checksums and a build provenance attestation (`gh attestation verify <file> --repo anoo-ai/anoomark`). The agent is about 3 MB on disk and uses a few MiB of memory; see [docs/edge-footprint.md](docs/edge-footprint.md), and the [edge benchmark](docs/benchmarks/edge-benchmark.md) for cold start, throughput and a comparison with Windows label servers. Or build from source with `cargo build --release` (Rust 1.89+).
 
 ## What works today
 

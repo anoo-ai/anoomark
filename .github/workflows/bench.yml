@@ -1,0 +1,100 @@
+name: Edge benchmark
+
+# Runs scripts/edge-bench.sh against the published release binaries (exactly
+# what users download) on real Arm hardware, under cgroup limits that model a
+# small board, on x86_64 for reference, and on armv7 under qemu (functional
+# only). Results land in the job summary and as JSON artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to measure (tag without the v)
+        default: 0.1.0
+  pull_request:
+    paths:
+      - scripts/edge-bench.sh
+      - .github/workflows/bench.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/edge-bench.sh
+      - .github/workflows/bench.yml
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version || '0.1.0' }}
+  JOBS: 1000
+  COLD: 20
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm64 (real Arm hardware)
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            profile: full
+          - name: arm64 capped to 1 core, 256 MiB
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            profile: one-core
+            cpu_quota: 100%
+            mem_max: 256M
+          - name: arm64 capped to 1/4 core, 64 MiB
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            profile: quarter-core
+            cpu_quota: 25%
+            mem_max: 64M
+          - name: x86_64 (reference)
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            profile: full
+          - name: armv7 under qemu (functional only)
+            os: ubuntu-24.04
+            target: armv7-unknown-linux-musleabihf
+            profile: qemu
+            runner: qemu-arm
+    steps:
+      - uses: actions/checkout@v6
+      - name: Download and verify the release
+        run: |
+          base=https://github.com/${{ github.repository }}/releases/download/v$VERSION
+          name=anoomark-$VERSION-${{ matrix.target }}
+          curl -fsSLO "$base/$name.tar.gz"
+          curl -fsSLO "$base/SHA256SUMS"
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar xzf "$name.tar.gz"
+          echo "BIN=$PWD/$name" >> "$GITHUB_ENV"
+          echo "ARCHIVE_BYTES=$(stat -c %s "$name.tar.gz")" >> "$GITHUB_ENV"
+      - if: matrix.runner == 'qemu-arm'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+      - name: Benchmark
+        run: |
+          out="$PWD/bench-${{ matrix.target }}-${{ matrix.profile }}.json"
+          if [ -n "${{ matrix.cpu_quota }}" ]; then
+            sudo systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" \
+              -p CPUQuota=${{ matrix.cpu_quota }} -p MemoryMax=${{ matrix.mem_max }} -p MemorySwapMax=0 \
+              env OUT="$out" HOME="$HOME" PATH="$PATH" \
+              bash scripts/edge-bench.sh "$BIN" "$JOBS" "$COLD" | tee bench.txt
+          elif [ -n "${{ matrix.runner }}" ]; then
+            RUNNER=${{ matrix.runner }} OUT="$out" bash scripts/edge-bench.sh "$BIN" 200 3 | tee bench.txt
+          else
+            OUT="$out" bash scripts/edge-bench.sh "$BIN" "$JOBS" "$COLD" | tee bench.txt
+          fi
+          {
+            echo "### ${{ matrix.name }} — AnooMark v$VERSION, ${{ matrix.target }}"
+            echo "Release archive: $ARCHIVE_BYTES bytes"
+            echo '```'; cat bench.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.target }}-${{ matrix.profile }}
+          path: bench-*.json
