@@ -176,7 +176,21 @@ impl Queue {
     }
 }
 
+/// Prefix of a printer address that names a local device or file instead
+/// of a network port: `device:/dev/usb/lp0` (a USB printer on Linux) or
+/// `device:\\localhost\Zebra` (a shared printer queue on Windows).
+pub const DEVICE_PREFIX: &str = "device:";
+
 async fn send(address: &str, payload: &[u8]) -> std::io::Result<()> {
+    if let Some(path) = address.strip_prefix(DEVICE_PREFIX) {
+        let path = std::path::PathBuf::from(path);
+        let data = payload.to_vec();
+        let write = tokio::task::spawn_blocking(move || write_device(&path, &data));
+        return tokio::time::timeout(WRITE_TIMEOUT, write)
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out"))?
+            .map_err(std::io::Error::other)?;
+    }
     let mut s = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
@@ -187,6 +201,21 @@ async fn send(address: &str, payload: &[u8]) -> std::io::Result<()> {
     })
     .await
     .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out"))?
+}
+
+/// Write raw printer language to a device node or printer share. The file is
+/// never truncated. On Linux it is never created either, so an unplugged USB
+/// printer shows up as an error (and the job is retried) instead of filling a
+/// regular file; Windows needs `create` to open a printer share.
+pub fn write_device(path: &std::path::Path, payload: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(cfg!(windows))
+        .truncate(false)
+        .open(path)?;
+    f.write_all(payload)?;
+    f.flush()
 }
 
 async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uuid>) {

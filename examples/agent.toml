@@ -21,5 +21,7 @@ max_attempts = 20
 # For D365 this is the "Label print service printer name".
 name = "DOCK-01"
 # Raw TCP port of a network printer, or the AnooMark emulator ("anoomark emulate").
+# USB printers: "device:/dev/usb/lp0" on Linux, or on Windows share the printer
+# and use 'device:\\localhost\ShareName' (single quotes keep the backslashes).
 address = "127.0.0.1:9100"
 dpi = 203

@@ -34,13 +34,15 @@ pub struct Config {
     pub printers: Vec<PrinterConfig>,
 }
 
-/// One printer reachable over a raw TCP port.
+/// One printer, reachable over a raw TCP port or as a local device.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrinterConfig {
     /// Name used by callers (for D365: the "label print service printer name").
     pub name: String,
-    /// `host:port`, usually port 9100.
+    /// `host:port` of a network printer, usually port 9100, or
+    /// `device:<path>` for a USB printer: `device:/dev/usb/lp0` on Linux, or
+    /// `device:\\localhost\<share name>` for a shared printer on Windows.
     pub address: String,
     /// Resolution in dots per inch, used when compiling templates.
     #[serde(default = "default_dpi")]
@@ -80,6 +82,13 @@ impl Config {
                 "printer `{}`: dpi out of range",
                 p.name
             );
+            if let Some(path) = p.address.strip_prefix(crate::queue::DEVICE_PREFIX) {
+                anyhow::ensure!(
+                    !path.trim().is_empty(),
+                    "printer `{}`: device path is empty",
+                    p.name
+                );
+            }
         }
         Ok(c)
     }
@@ -94,6 +103,21 @@ mod tests {
         let c = Config::from_toml(include_str!("../../../examples/agent.toml")).unwrap();
         assert_eq!(c.printers.len(), 1);
         assert_eq!(c.max_attempts, 20);
+    }
+
+    #[test]
+    fn accepts_device_printers() {
+        let s = r#"
+            [[printers]]
+            name = "USB"
+            address = "device:/dev/usb/lp0"
+            [[printers]]
+            name = "SHARE"
+            address = 'device:\\localhost\Zebra'
+        "#;
+        let c = Config::from_toml(s).unwrap();
+        assert_eq!(c.printers[1].address, r"device:\\localhost\Zebra");
+        assert!(Config::from_toml("[[printers]]\nname = \"X\"\naddress = \"device:\"").is_err());
     }
 
     #[test]
