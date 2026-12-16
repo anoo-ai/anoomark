@@ -3,8 +3,12 @@ name: Release
 # Pushing a tag like v0.1.0 builds every target, runs the D365 end-to-end demo
 # on each Linux build, and creates a DRAFT GitHub release with the archives and
 # SHA256SUMS. A maintainer reviews the draft and publishes it by hand.
-# Pull requests that touch the release setup, and manual runs
-# (workflow_dispatch), build and test the archives without creating a release.
+# It can also be started from the Actions tab (Run workflow) on main with a
+# version such as v0.1.0: that builds the same archives and creates a DRAFT
+# release whose tag GitHub creates on the built commit when the draft is
+# published, so no one needs to push a tag from a PC.
+# Pull requests that touch the release setup, and manual runs without a
+# version, build and test the archives without creating a release.
 
 on:
   push:
@@ -15,12 +19,19 @@ on:
       - scripts/edge-footprint.sh
       - examples/d365/demo.sh
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version to draft, e.g. v0.1.0 (leave empty to only build and test)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # The release version: the pushed tag, or the version given to a manual run.
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
   ZIG_VERSION: "0.13.0"
 
 jobs:
@@ -52,8 +63,8 @@ jobs:
       - name: Package
         id: pkg
         run: |
-          name="anoomark-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
-          [ "$GITHUB_REF_TYPE" = tag ] || name="anoomark-dev-${{ matrix.target }}"
+          name="anoomark-${RELEASE_TAG#v}-${{ matrix.target }}"
+          [ -n "$RELEASE_TAG" ] || name="anoomark-dev-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp target/${{ matrix.target }}/release/anoomark target/${{ matrix.target }}/release/anoomark-agent "dist/$name/"
           cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md examples/agent.toml "dist/$name/"
@@ -107,8 +118,8 @@ jobs:
         id: pkg
         shell: bash
         run: |
-          name="anoomark-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
-          [ "$GITHUB_REF_TYPE" = tag ] || name="anoomark-dev-${{ matrix.target }}"
+          name="anoomark-${RELEASE_TAG#v}-${{ matrix.target }}"
+          [ -n "$RELEASE_TAG" ] || name="anoomark-dev-${{ matrix.target }}"
           mkdir -p "dist/$name"
           ext=""; [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
           cp target/${{ matrix.target }}/release/anoomark$ext target/${{ matrix.target }}/release/anoomark-agent$ext "dist/$name/"
@@ -138,7 +149,7 @@ jobs:
 
   release:
     name: Draft GitHub release
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '' && github.ref == 'refs/heads/main')
     needs: [linux, native]
     runs-on: ubuntu-latest
     permissions:
@@ -161,6 +172,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prerelease=""; [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
-          gh release create "$GITHUB_REF_NAME" dist/* --draft $prerelease \
-            --title "AnooMark $GITHUB_REF_NAME" --notes-file .github/release-notes.md
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad version: $RELEASE_TAG"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1 && [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "tag $RELEASE_TAG already exists; push the tag instead of running manually"; exit 1
+          fi
+          prerelease=""; [[ "$RELEASE_TAG" == *-* ]] && prerelease="--prerelease"
+          # For a manual run the tag does not exist yet: GitHub creates it on
+          # this exact commit when the draft is published.
+          gh release create "$RELEASE_TAG" dist/* --draft $prerelease --target "$GITHUB_SHA" \
+            --title "AnooMark $RELEASE_TAG" --notes-file .github/release-notes.md
