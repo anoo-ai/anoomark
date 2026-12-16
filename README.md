@@ -143,6 +143,8 @@ Copyright (c) 2026 ANOO Intelligence, LLC. AnooMark is dual-licensed (see [NOTIC
 - **Open source:** [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Free to use, modify and run, including in production. If you modify it and offer it to others over a network, you share your changes under the same license.
 - **Commercial:** for embedding AnooMark in proprietary products or services without AGPL obligations, see [COMMERCIAL.md](COMMERCIAL.md).
 
+**Permissive libraries:** the reusable standards code is being split out under `MIT OR Apache-2.0` so any project can use it. First: [`anoomark-zpl`](crates/anoomark-zpl) (ZPL parser, linter and SVG preview renderer).
+
 Once we accept outside contributions, they will be accepted under our [Contributor License Agreement](CLA.md), which is what makes the commercial option possible. The CLA includes a commitment that every contribution stays available under an open-source license.
 
 ## Contributing

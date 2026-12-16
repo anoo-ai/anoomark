@@ -10,6 +10,10 @@ WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
 or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
 License for more details.
 
+Exception: the anoomark-zpl library (crates/anoomark-zpl) is licensed under
+either the Apache License 2.0 or the MIT license, at your option. See the
+LICENSE-APACHE and LICENSE-MIT files in that directory.
+
 A commercial license is also available from ANOO Intelligence, LLC;
 see COMMERCIAL.md or contact geeta@anoo.ai.
 

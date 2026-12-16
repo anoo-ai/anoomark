@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- `anoomark-zpl` is now licensed `MIT OR Apache-2.0` so any project can use it, and gets its own README and a robustness test (random and truncated ZPL never panics). The rest of AnooMark stays AGPL-3.0-only with a commercial option.
+- Added a `funding.json` manifest.
+
 ## [0.1.0] - 2026-12-15
 
 First tagged release. Pre-alpha: APIs and the template format will change before 1.0. Tested against simulated Dynamics 365 requests and the AnooMark printer emulator only, not yet against a live D365 environment or physical printers.

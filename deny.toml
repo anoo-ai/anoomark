@@ -30,10 +30,6 @@ crate = "anoomark-core"
 
 [[licenses.exceptions]]
 allow = ["AGPL-3.0-only"]
-crate = "anoomark-zpl"
-
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-only"]
 crate = "anoomark-cli"
 
 [[licenses.exceptions]]

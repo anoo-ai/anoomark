@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 ANOO Intelligence, LLC
 
 //! Code 128 encoder (ISO/IEC 15417), producing bar/space module widths.
