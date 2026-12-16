@@ -175,9 +175,20 @@ stop_agent
 size() { stat -c %s "$1"; }
 AGENT_B=$(size "$BIN/anoomark-agent")
 CLI_B=$(size "$BIN/anoomark")
-MEM_LIMIT=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo "?")
-CPU_LIMIT=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo "?")
-CPU_MODEL=$(awk -F': ' '/^(model name|Model|CPU part)/ {print $2; exit}' /proc/cpuinfo)
+CG=/sys/fs/cgroup$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup 2>/dev/null)
+MEM_LIMIT=$(cat "$CG/memory.max" 2>/dev/null || echo "?")
+CPU_LIMIT=$(cat "$CG/cpu.max" 2>/dev/null || echo "?")
+CPU_MODEL=$(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)
+if [ -z "$CPU_MODEL" ]; then # Arm: name the core from its part number
+  part=$(awk -F': ' '/^CPU part/ {print $2; exit}' /proc/cpuinfo)
+  case $part in
+    0xd03) CPU_MODEL="Cortex-A53" ;; 0xd04) CPU_MODEL="Cortex-A35" ;; 0xd05) CPU_MODEL="Cortex-A55" ;;
+    0xd07) CPU_MODEL="Cortex-A57" ;; 0xd08) CPU_MODEL="Cortex-A72" ;; 0xd0b) CPU_MODEL="Cortex-A76" ;;
+    0xd0c) CPU_MODEL="Neoverse N1" ;; 0xd40) CPU_MODEL="Neoverse V1" ;; 0xd49) CPU_MODEL="Neoverse N2" ;;
+    0xd4f) CPU_MODEL="Neoverse V2" ;; 0xd84) CPU_MODEL="Neoverse V3" ;; 0xd8e) CPU_MODEL="Neoverse N3" ;;
+    *) CPU_MODEL="Arm part ${part:-unknown}" ;;
+  esac
+fi
 
 cat <<EOF
 machine:            $(uname -m), $(nproc) CPU(s)${CPU_MODEL:+, $CPU_MODEL}${RUNNER:+ (binaries run under $RUNNER)}
