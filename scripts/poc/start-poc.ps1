@@ -73,10 +73,36 @@ if ($TunnelToken) {
   $tunnelArgs = @("tunnel", "--no-autoupdate", "run", "--token", $TunnelToken)
   Write-Host "Starting the named tunnel; the public URL is the hostname set on the tunnel (e.g. https://poc.anoo.ai)."
 } else {
-  $tunnelArgs = @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port")
-  Write-Host "No tunnel token: starting a temporary trycloudflare.com URL (look for it in $home_\tunnel.log)."
+  # Quick tunnels refuse to work when ~/.cloudflared/config.yml exists (for
+  # example from another tunnel on this PC), so point cloudflared at an empty one.
+  $emptyConfig = Join-Path $home_ "empty-cloudflared.yml"
+  if (-not (Test-Path $emptyConfig)) { New-Item -ItemType File -Path $emptyConfig | Out-Null }
+  $tunnelArgs = @("tunnel", "--no-autoupdate", "--config", $emptyConfig, "--url", "http://127.0.0.1:$Port")
+  Write-Host "No tunnel token: starting a temporary trycloudflare.com URL (no uptime guarantee; use a named tunnel for demos)."
 }
 $tunnel = Start-Process -PassThru -NoNewWindow cloudflared -ArgumentList $tunnelArgs -RedirectStandardError "$home_\tunnel.log"
+
+# Check the public URL really reaches the agent before saying it works.
+if (-not $TunnelToken) {
+  $publicUrl = $null
+  for ($i = 0; $i -lt 30 -and -not $publicUrl; $i++) {
+    Start-Sleep -Seconds 2
+    $m = Select-String -Path "$home_\tunnel.log" -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($m) { $publicUrl = $m.Matches[0].Value }
+  }
+} else {
+  $publicUrl = $null
+  Write-Host "Named tunnel: check https://<your hostname>/healthz returns ok."
+}
+if ($publicUrl) {
+  $ok = $false
+  for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+    Start-Sleep -Seconds 2
+    try { $ok = ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "$publicUrl/healthz").Content -eq "ok") } catch { }
+  }
+  if ($ok) { Write-Host "Public URL works: $publicUrl" }
+  else { Write-Warning "Tunnel URL $publicUrl is not reachable after 60 s. Quick tunnels sometimes never get DNS; restart, or use a named tunnel (-TunnelToken)." }
+}
 
 Write-Host ""
 Write-Host "D365 External service instance:"
