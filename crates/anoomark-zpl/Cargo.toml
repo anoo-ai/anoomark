@@ -1,15 +1,16 @@
 [package]
 name = "anoomark-zpl"
-description = "ZPL II parser, linter and SVG preview renderer for AnooMark."
+description = "ZPL II parser, linter and SVG preview renderer: check and preview Zebra-style label code without a printer."
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-keywords.workspace = true
-categories.workspace = true
+keywords = ["zpl", "label", "barcode", "printer", "svg"]
+categories = ["encoding", "rendering", "parser-implementations"]
 
 [dependencies]
 qrcode.workspace = true
