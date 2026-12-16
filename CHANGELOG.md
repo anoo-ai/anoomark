@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Agent: USB and shared printers. A printer `address` of `device:/dev/usb/lp0` (Linux) or `device:\\localhost\ShareName` (Windows) writes raw ZPL to the device instead of TCP port 9100.
+- Live proof-of-concept kit: [docs/poc/live-poc.md](docs/poc/live-poc.md) (D365 SCM trial to a real Zebra printer through a Cloudflare Tunnel, test plan and demo runbook), `scripts/poc/start-poc.ps1`, `scripts/poc/smoke-test.sh` and `scripts/poc/printer-setup.zpl`.
+
 ### Changed
 - `anoomark-zpl` is now licensed `MIT OR Apache-2.0` so any project can use it, and gets its own README and a robustness test (random and truncated ZPL never panics). The rest of AnooMark stays AGPL-3.0-only with a commercial option.
 - Added a `funding.json` manifest.
