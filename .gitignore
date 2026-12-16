@@ -6,3 +6,4 @@
 .vscode/
 /spool
 /printed
+*.cdx.json

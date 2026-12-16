@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a tag like v0.1.0 builds every target, runs the D365 end-to-end demo
 # on each Linux build, and creates a DRAFT GitHub release with the archives and
-# SHA256SUMS. A maintainer reviews the draft and publishes it by hand.
+# SHA256SUMS and a CycloneDX SBOM per binary. A maintainer reviews the draft and publishes it by hand.
 # It can also be started from the Actions tab (Run workflow) on main with a
 # version such as v0.1.0: that builds the same archives and creates a DRAFT
 # release whose tag GitHub creates on the built commit when the draft is
@@ -18,6 +18,7 @@ on:
       - .github/workflows/release.yml
       - scripts/edge-footprint.sh
       - examples/d365/demo.sh
+      - Cargo.lock
   workflow_dispatch:
     inputs:
       tag:
@@ -147,10 +148,34 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-cyclonedx --locked
+      - name: Generate one SBOM per shipped binary
+        run: |
+          ver="${RELEASE_TAG#v}"; [ -n "$ver" ] || ver=dev
+          cargo cyclonedx -f json --spec-version 1.5 --describe binaries --target all
+          mkdir -p dist
+          mv crates/anoomark-agent/anoomark-agent_bin.cdx.json "dist/anoomark-agent-$ver.cdx.json"
+          mv crates/anoomark-cli/anoomark_bin.cdx.json "dist/anoomark-$ver.cdx.json"
+          for f in dist/*.cdx.json; do
+            python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[1], d['specVersion'], len(d['components']), 'components')" "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: dist/*.cdx.json
+          if-no-files-found: error
+
   release:
     name: Draft GitHub release
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '' && github.ref == 'refs/heads/main')
-    needs: [linux, native]
+    needs: [linux, native, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write

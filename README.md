@@ -4,6 +4,7 @@
 Design a label once, keep it in Git, and print it the same way on any printer, from any ERP, at the edge.
 
 [![CI](https://github.com/anoo-ai/anoomark/actions/workflows/ci.yml/badge.svg)](https://github.com/anoo-ai/anoomark/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/anoo-ai/anoomark/badge)](https://scorecard.dev/viewer/?uri=github.com/anoo-ai/anoomark)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial license available](https://img.shields.io/badge/commercial%20license-available-green.svg)](COMMERCIAL.md)
 
@@ -150,7 +151,9 @@ Once we accept outside contributions, they will be accepted under our [Contribut
 
 ## Contributing
 
-We welcome issues and printer compatibility reports. We are **not accepting outside pull requests yet**; see [CONTRIBUTING.md](CONTRIBUTING.md). Please follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+We welcome issues and printer compatibility reports. We are **not accepting outside pull requests yet**; see [CONTRIBUTING.md](CONTRIBUTING.md). Please follow our [Code of Conduct](CODE_OF_CONDUCT.md). How decisions are made: [GOVERNANCE.md](GOVERNANCE.md).
+
+**Security practices:** memory-safe Rust with `unsafe` forbidden, coverage-guided fuzzing of every parser that reads untrusted input ([fuzz/](fuzz/)), `cargo deny` license and advisory checks, an [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/anoo-ai/anoomark), and releases with SHA-256 checksums, build provenance attestations and a CycloneDX SBOM per binary. Report vulnerabilities privately: [SECURITY.md](SECURITY.md).
 
 ## Security
 
