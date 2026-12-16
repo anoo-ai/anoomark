@@ -16,6 +16,8 @@ Every release ships static Linux binaries (musl, no glibc or OpenSSL needed), so
 
 ## Measurements
 
+For cold start, throughput, CPU per label, small-board CPU and memory caps, and a comparison with Windows label servers, see the [edge benchmark](benchmarks/edge-benchmark.md).
+
 Measured with [`scripts/edge-footprint.sh`](../scripts/edge-footprint.sh): start the printer emulator and the agent, read the agent's idle memory, send 500 template jobs (compile to ZPL, spool to disk, print in order) one after another with `curl`, then read memory again. RSS is the resident set size from `/proc/<pid>/status`; peak is `VmHWM`.
 
 Release build of v0.1.0 (static musl, thin LTO, stripped), measured on 2026-12-15:
