@@ -63,7 +63,7 @@ jobs:
             profile: qemu
             runner: qemu-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Download and verify the release
         run: |
           base=https://github.com/${{ github.repository }}/releases/download/v$VERSION
