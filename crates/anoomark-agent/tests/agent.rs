@@ -53,6 +53,7 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         site: "test".into(),
         alerts: Vec::new(),
         alert_grace_secs: 60,
+        fleet: Vec::new(),
         printers: vec![PrinterConfig {
             name: "DOCK-01".into(),
             address,
@@ -1038,4 +1039,61 @@ async fn alerts_reach_the_webhook() {
     assert!(got
         .iter()
         .all(|v| v["site"] == "plant-7" && v["printer"] == "DOCK-01"));
+}
+
+#[tokio::test]
+async fn fleet_view_shows_peers_and_unreachable_ones() {
+    // Agent B, served over real HTTP.
+    let dir_b = tempfile::tempdir().unwrap();
+    let mut cfg_b = config(dir_b.path(), "127.0.0.1:1".into());
+    cfg_b.site = "plant-9".into();
+    cfg_b.printers[0].name = "LINE-2".into();
+    let app_b = api::router(build(&cfg_b, Some("secret-b".into())).unwrap());
+    let lb = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url_b = format!("http://{}", lb.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(lb, app_b).await.unwrap() });
+
+    // A dead peer.
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url_dead = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+
+    // Agent A lists both.
+    let dir_a = tempfile::tempdir().unwrap();
+    std::fs::write(dir_a.path().join("b.token"), "secret-b\n").unwrap();
+    let mut cfg_a = config(dir_a.path(), "127.0.0.1:1".into());
+    cfg_a.site = "plant-7".into();
+    cfg_a.fleet = vec![
+        serde_json::from_value(
+            serde_json::json!({ "url": url_b, "token_file": dir_a.path().join("b.token") }),
+        )
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({ "url": url_dead })).unwrap(),
+    ];
+    let app_a = api::router(build(&cfg_a, Some(SECRET.into())).unwrap());
+
+    let (s, f) = call(&app_a, "GET", "/v1/fleet", "", true).await;
+    assert_eq!(s, StatusCode::OK, "{f}");
+    let agents = f["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 3);
+    assert_eq!(agents[0]["site"], "plant-7");
+    assert_eq!(agents[0]["printers"][0]["name"], "DOCK-01");
+    assert_eq!(agents[1]["site"], "plant-9");
+    assert_eq!(agents[1]["reachable"], true);
+    assert_eq!(agents[1]["printers"][0]["name"], "LINE-2");
+    assert_eq!(agents[2]["reachable"], false);
+    assert!(agents[2]["error"].is_string());
+
+    let (s, _) = call(&app_a, "GET", "/v1/fleet", "", false).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let res = app_a
+        .clone()
+        .oneshot(Request::get("/fleet").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("script-src 'self'"));
 }

@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Agent: fleet view. `[[fleet]]` lists other agents; `/fleet` shows every site and its printers on one page, with problems first; `GET /v1/site` and `GET /v1/fleet`. See [docs/fleet.md](docs/fleet.md).
 - Agent: webhook alerts (`[[alerts]]`, `site`, `alert_grace_secs`) for printers in error or offline, recovery, failed jobs and a broken audit log, in JSON or as `{"text": ...}` for Slack and Teams. See [docs/alerts.md](docs/alerts.md).
 - Agent hardening after the Stage 2 review: the audit record is written before a job is spooled, jobs resumed from the spool are audited, a failed audit write is rolled back (or stops the agent from accepting jobs), records cut from the end of the log while the agent was stopped are caught at start-up, spool and template files are flushed to disk, and without users or a secret the API refuses requests not addressed to localhost and non-JSON writes. Templates are limited to 1000 mm per side and 2000 elements.
 - Agent: label review page at `/preview` for quality and production staff: pick a template, see the draft next to the approved version with editable sample data at 203/300/600 dpi, and approve, reject or withdraw it. No outside scripts, strict Content-Security-Policy, token kept for the tab only. `POST /v1/preview` renders any stored version to SVG with its ZPL and warnings.

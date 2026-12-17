@@ -42,6 +42,11 @@ site = "agent"
 # url = "https://hooks.slack.com/services/..."
 # format = "text"
 
+# Other agents to show on this agent's /fleet page (docs/fleet.md).
+# [[fleet]]
+# url = "https://plant9.example:8443"
+# token_file = "plant9.token"
+
 # Seconds between printer status checks while idle (0 = only before each job).
 status_interval_secs = 60
 
