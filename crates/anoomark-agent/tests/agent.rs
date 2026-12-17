@@ -50,6 +50,9 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         audit_file: dir.join("audit.jsonl"),
         template_store: dir.join("template-store"),
         users: Vec::new(),
+        site: "test".into(),
+        alerts: Vec::new(),
+        alert_grace_secs: 60,
         printers: vec![PrinterConfig {
             name: "DOCK-01".into(),
             address,
@@ -947,4 +950,92 @@ async fn resumed_jobs_are_audited() {
     assert_eq!(recs[0].entry.job.unwrap().to_string(), id);
     assert_eq!(recs[0].entry.copies, None, "unknown, not 1");
     assert_eq!(recs[1].entry.event, "job_printed");
+}
+
+/// A webhook receiver that records request bodies and answers 200.
+async fn fake_webhook() -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::AsyncWriteExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // Read headers, then Content-Length bytes of body.
+            loop {
+                let n = s.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = text.find("\r\n\r\n") {
+                    let len = text[..i]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        g.lock().unwrap().push(text[i + 4..i + 4 + len].to_string());
+                        break;
+                    }
+                }
+            }
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await;
+        }
+    });
+    (url, got)
+}
+
+#[tokio::test]
+async fn alerts_reach_the_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hooks) = fake_webhook().await;
+    // Nothing listens here: the printer is offline.
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap().to_string();
+    drop(dead);
+    let mut cfg = config(dir.path(), dead_addr);
+    cfg.site = "plant-7".into();
+    cfg.max_attempts = 1;
+    cfg.alert_grace_secs = 0;
+    cfg.alerts = vec![serde_json::from_value(serde_json::json!({ "url": url })).unwrap()];
+    let app = api::router(build(&cfg, Some(SECRET.into())).unwrap());
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FDx^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    for _ in 0..200 {
+        if hooks.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let got: Vec<serde_json::Value> = hooks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| serde_json::from_str(b).unwrap())
+        .collect();
+    let events: Vec<_> = got.iter().map(|v| v["event"].as_str().unwrap()).collect();
+    assert!(events.contains(&"job_failed"), "{got:?}");
+    assert!(events.contains(&"printer_offline"), "{got:?}");
+    assert!(got
+        .iter()
+        .all(|v| v["site"] == "plant-7" && v["printer"] == "DOCK-01"));
 }
