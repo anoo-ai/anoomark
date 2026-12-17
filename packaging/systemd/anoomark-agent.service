@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# AnooMark edge agent as a systemd service. scripts/install/install.sh writes
+# this unit (with its --prefix); see docs/install.md.
+[Unit]
+Description=AnooMark Edge Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=anoomark
+Group=anoomark
+SupplementaryGroups=lp
+WorkingDirectory=/var/lib/anoomark
+ExecStart=/opt/anoomark/current/anoomark-agent --config /etc/anoomark/agent.toml
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/anoomark
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

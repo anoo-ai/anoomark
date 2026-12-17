@@ -33,6 +33,8 @@ AnooMark treats labels like code: declarative templates, deterministic compilati
 
 ## Install
 
+To run the edge agent as a service with checksum checks and safe upgrades, use the install script for [Linux and Raspberry Pi or Windows](docs/install.md). Or:
+
 Download a release archive from [GitHub Releases](https://github.com/anoo-ai/anoomark/releases). Each one holds two programs, `anoomark` (CLI, emulator, simulators) and `anoomark-agent` (edge agent), plus an example config.
 
 - **Linux:** static binaries for x86_64, aarch64 (64-bit ARM, e.g. Raspberry Pi with a 64-bit OS) and armv7 (32-bit ARM, e.g. Raspberry Pi OS 32-bit). No dependencies.

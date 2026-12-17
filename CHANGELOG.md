@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Install and upgrade scripts: `scripts/install/install.sh` (Linux and Raspberry Pi, hardened systemd unit) and `scripts/install/install.ps1` (Windows service). Checksums verified, config and secret created on first install, automatic rollback when an upgrade does not come back healthy, offline mode. Tested on fresh runners in CI. See [docs/install.md](docs/install.md).
 - Agent: failover pair (`[failover]`, role `primary` or `standby`). The primary copies every accepted job to the standby and sends heartbeats; the standby takes over after `takeover_after_secs` of silence and prints the copies; `/healthz` answers 503 on the passive agent for load-balancer health checks; `POST /v1/failover/release` hands printing back. New role `replicate`, audit events `job_taken_over` and `job_handed_over`. See [docs/failover.md](docs/failover.md).
 - Agent: fleet view. `[[fleet]]` lists other agents; `/fleet` shows every site and its printers on one page, with problems first; `GET /v1/site` and `GET /v1/fleet`. See [docs/fleet.md](docs/fleet.md).
 - Agent: webhook alerts (`[[alerts]]`, `site`, `alert_grace_secs`) for printers in error or offline, recovery, failed jobs and a broken audit log, in JSON or as `{"text": ...}` for Slack and Teams. See [docs/alerts.md](docs/alerts.md).
