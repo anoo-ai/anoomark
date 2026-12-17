@@ -109,11 +109,27 @@ impl Template {
                     height_mm,
                     content,
                     rotation,
+                    wrap,
                 } => {
                     let h = d(*height_mm).max(1);
                     let o = orientation(*rotation);
                     let _ = write!(z, "^FO{},{}^A0{o},{h},{h}", d(*x_mm), d(*y_mm));
-                    field_data(&mut z, "", &render(content, &values)?);
+                    let mut text = render(content, &values)?;
+                    if let Some(w) = wrap {
+                        let _ = write!(
+                            z,
+                            "^FB{},{},{},{},0",
+                            d(w.width_mm).max(1),
+                            w.max_lines,
+                            d(w.line_spacing_mm),
+                            w.align.zpl()
+                        );
+                        // In a field block "\&" is a line break and "\\" a
+                        // backslash: keep data backslashes literal and turn
+                        // newlines in the data into line breaks.
+                        text = text.replace('\\', "\\\\").replace('\n', "\\&");
+                    }
+                    field_data(&mut z, "", &text);
                 }
                 Element::Box {
                     x_mm,
@@ -150,7 +166,9 @@ impl Template {
                     match symbology {
                         Symbology::Code128 => {
                             let _ = write!(z, "^BY{m}^BC{o},{},{hr},N,N", d(*height_mm).max(1));
-                            field_data(&mut z, "", &value);
+                            // ">" starts an invocation code (">8" is FNC1,
+                            // ">:" a subset switch); "><" is a literal ">".
+                            field_data(&mut z, "", &value.replace('>', "><"));
                         }
                         Symbology::Gs1_128 => {
                             let msg = gs1(&value)?;
@@ -258,6 +276,56 @@ mod tests {
     fn escapes_control_chars() {
         assert_eq!(escape_field("plain"), (false, "plain".into()));
         assert_eq!(escape_field("a^b~c_d"), (true, "a_5Eb_7Ec_5Fd".into()));
+    }
+
+    fn one_el(json_el: &str, data: &[(&str, &str)]) -> String {
+        let t = Template::from_json(&format!(
+            r#"{{"name":"t","width_mm":100,"height_mm":50,
+                "fields":[{{"name":"v"}}],"elements":[{json_el}]}}"#
+        ))
+        .unwrap();
+        t.validate().unwrap();
+        let mut d = Data::new();
+        for (k, v) in data {
+            d.insert((*k).into(), (*v).into());
+        }
+        t.compile_zpl(&d, 203).unwrap()
+    }
+
+    #[test]
+    fn code128_escapes_invocation_character() {
+        let z = one_el(
+            r#"{"type":"barcode","x_mm":1,"y_mm":1,"symbology":"code128","content":"{{v}}"}"#,
+            &[("v", "A>8B><")],
+        );
+        assert!(z.contains("^FDA><8B><<^FS"), "{z}");
+        // The previewer reads it back as the literal data.
+        let l = anoomark_zpl::render(&z, 203);
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+    }
+
+    #[test]
+    fn wrapped_text_compiles_to_field_block() {
+        let z = one_el(
+            r#"{"type":"text","x_mm":0,"y_mm":0,"height_mm":3,"content":"{{v}}",
+                "wrap":{"width_mm":50,"max_lines":3,"align":"center"}}"#,
+            &[("v", "12 Main St\nSpringfield a\\b")],
+        );
+        assert!(
+            z.contains("^FB400,3,0,C,0^FD12 Main St\\&Springfield a\\\\b^FS"),
+            "{z}"
+        );
+    }
+
+    #[test]
+    fn wrap_is_validated() {
+        let t = Template::from_json(
+            r#"{"name":"t","width_mm":10,"height_mm":10,"elements":[
+                {"type":"text","x_mm":0,"y_mm":0,"height_mm":3,"content":"x",
+                 "wrap":{"width_mm":5,"max_lines":0}}]}"#,
+        )
+        .unwrap();
+        assert!(t.validate().is_err());
     }
 
     #[test]

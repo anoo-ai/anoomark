@@ -114,6 +114,10 @@ jobs:
             $who = (Get-Acl (Join-Path $root $f)).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
             if ($who | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-19' }) { throw "$f is readable by others: $who" }
           }
+          # Upgrade an agent that listens on every interface: the health
+          # check must still reach it locally.
+          $toml = (Get-Content -Raw "$root\agent.toml") -replace 'listen\s*=\s*"[^"]+"', 'listen = "0.0.0.0:8080"'
+          [IO.File]::WriteAllText("$root\agent.toml", $toml, (New-Object Text.UTF8Encoding $false))
           & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.2-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS
           if (-not (healthy)) { throw 'not running after upgrade' }
           $rolledBack = $false

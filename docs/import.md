@@ -22,6 +22,7 @@ anoomark import captured/label-00001.zpl --dpi 203 --name pallet -o pallet.json
 - `^FN` fields in stored formats become `{{placeholders}}` with field definitions; `^FN1"Ship To"` becomes a field named `ship_to`.
 - Dynamics 365 label layouts mark fields as `$FieldName$`; each becomes a `{{FieldName}}` placeholder with the same name, so the field values D365 sends bind to the template unchanged.
 - Other data in printed labels stays literal. Replace the values that change (serial, lot, address) with `{{placeholders}}` and add them to `fields`.
+- Text blocks (`^FB`) become text with `wrap`, keeping width, lines, spacing and alignment; `&` line breaks become newlines.
 - Anything not imported (other fonts, stored graphics `^XG`, printer settings such as `^LS`) is listed as a warning with its byte offset, so nothing is dropped silently.
 
 ## 3. Check
