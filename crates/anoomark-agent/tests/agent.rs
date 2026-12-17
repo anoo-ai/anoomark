@@ -1248,7 +1248,8 @@ async fn standby_takes_over_when_the_primary_goes_silent() {
     assert_eq!(get_status(&app_s, "/healthz").await, StatusCode::OK);
     let audit_s =
         anoomark_agent::audit::read_range(&dir_s.path().join("audit.jsonl"), 0, 10).unwrap();
-    assert_eq!(audit_s[0].entry.event, "job_taken_over");
+    let events: Vec<_> = audit_s.iter().map(|r| r.entry.event.as_str()).collect();
+    assert_eq!(events[..2], ["job_replicated", "job_taken_over"]);
 
     // P comes back: it learns S took over, drops the job and steps aside.
     link.store(true, Ordering::SeqCst);
@@ -1289,4 +1290,132 @@ async fn standby_takes_over_when_the_primary_goes_silent() {
     })
     .await;
     assert_eq!(s.mode(), anoomark_agent::failover::Mode::Passive);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_standby_never_takes_over_a_primary_it_has_not_heard_and_remembers_a_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let printer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let printer_addr = printer.local_addr().unwrap().to_string();
+    let printed = fake_printer(printer).await;
+    let standby_cfg = |dir: &std::path::Path, addr: String| {
+        let mut c = config(dir, addr);
+        c.users = vec![user("primary", &["replicate"], "t-repl")];
+        c.failover = Some(
+            serde_json::from_value(serde_json::json!({
+                "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3,
+                "replica_dir": dir.join("replica"),
+            }))
+            .unwrap(),
+        );
+        c
+    };
+    let state = build(
+        &standby_cfg(dir.path(), printer_addr.clone()),
+        Some(SECRET.into()),
+    )
+    .unwrap();
+    let app = api::router(state.clone());
+    let f = state.failover.clone().unwrap();
+
+    // A copy arrives, but no heartbeat ever: no takeover.
+    let job = r#"{"id":"0b5c8a5e-6f4e-4a0e-9f3a-1c2d3e4f5a6b","printer":"DOCK-01","payload":"^XA^FDcopy^FS^XZ","source":"api","created_ms":1,"state":"queued","attempts":0,"copies":1}"#;
+    let (s, r) = call_as(&app, "t-repl", "POST", "/v1/replica/jobs", job).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let unknown = job.replace("DOCK-01", "NOPE");
+    let (s, _) = call_as(&app, "t-repl", "POST", "/v1/replica/jobs", &unknown).await;
+    assert_eq!(
+        s,
+        StatusCode::BAD_REQUEST,
+        "copies for unknown printers are refused"
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(f.mode(), anoomark_agent::failover::Mode::Passive);
+    assert!(printed.lock().unwrap().is_empty());
+
+    // One heartbeat, then silence: it takes over and prints the copy.
+    let (s, _) = call_as(
+        &app,
+        "t-repl",
+        "POST",
+        "/v1/replica/heartbeat",
+        r#"{"done":[]}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_until("takeover", 10, || {
+        f.mode() == anoomark_agent::failover::Mode::Active
+    })
+    .await;
+    wait_until("copy printed", 5, || printed.lock().unwrap().len() == 1).await;
+    // While active it takes no copies.
+    let (s, _) = call_as(&app, "t-repl", "POST", "/v1/replica/jobs", job).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Restarted, it is still the active one and still reports the job as taken.
+    drop(app);
+    let state2 = build(&standby_cfg(dir.path(), printer_addr), Some(SECRET.into())).unwrap();
+    let f2 = state2.failover.clone().unwrap();
+    assert_eq!(f2.mode(), anoomark_agent::failover::Mode::Active);
+    let reply = f2.heartbeat(&Default::default());
+    assert_eq!(reply.mode, "active");
+    assert_eq!(reply.taken_over.len(), 1);
+    // Released, it stands by again and forgets the takeover.
+    f2.release(&state2.queue, true).unwrap();
+    assert_eq!(f2.heartbeat(&Default::default()).mode, "standby");
+    assert!(!dir.path().join("replica").join("active.state").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_primary_does_not_reprint_what_its_standby_printed() {
+    // A standby that has taken over job A (but not B).
+    let a = "11111111-1111-4111-8111-111111111111";
+    let b = "22222222-2222-4222-8222-222222222222";
+    let fake_standby = axum::Router::new()
+        .route(
+            "/v1/replica/heartbeat",
+            axum::routing::post(move || async move {
+                axum::Json(serde_json::json!({ "mode": "active", "taken_over": [a] }))
+            }),
+        )
+        .route("/v1/replica/jobs", axum::routing::post(|| async { "ok" }));
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", ls.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(ls, fake_standby).await.unwrap() });
+
+    // The primary restarts with A and B still in its spool.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("spool")).unwrap();
+    for (id, text) in [(a, "A"), (b, "B")] {
+        std::fs::write(
+            dir.path().join("spool").join(format!("{id}.json")),
+            format!(r#"{{"id":"{id}","printer":"DOCK-01","payload":"^XA^FD{text}^FS^XZ","source":"api","created_ms":1,"state":"queued","attempts":0,"copies":1}}"#),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.path().join("t"), "x").unwrap();
+    let printer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = printer.local_addr().unwrap().to_string();
+    let printed = fake_printer(printer).await;
+    let mut cfg = config(dir.path(), addr);
+    cfg.failover = Some(
+        serde_json::from_value(serde_json::json!({
+            "role": "primary", "peer": url, "heartbeat_secs": 1, "peer_token_file": dir.path().join("t"),
+        }))
+        .unwrap(),
+    );
+    let state = build(&cfg, Some(SECRET.into())).unwrap();
+    wait_until("B printed", 10, || printed.lock().unwrap().len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let got = printed.lock().unwrap().clone();
+    assert_eq!(got, vec!["^XA^FDB^FS^XZ"], "A was printed by the standby");
+    assert_eq!(
+        state.failover.as_ref().unwrap().mode(),
+        anoomark_agent::failover::Mode::Passive
+    );
+    let audit = anoomark_agent::audit::read_range(&dir.path().join("audit.jsonl"), 0, 10).unwrap();
+    assert!(audit
+        .iter()
+        .any(|r| r.entry.event == "job_handed_over" && r.entry.job.unwrap().to_string() == a));
+    assert!(!dir.path().join("spool").join(format!("{a}.json")).exists());
 }

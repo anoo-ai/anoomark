@@ -703,13 +703,22 @@ async fn failover_status(
     Ok(Json(f.status()))
 }
 
+/// Query of `POST /v1/failover/release`.
+#[derive(Deserialize)]
+struct ReleaseQuery {
+    #[serde(default)]
+    force: bool,
+}
+
 async fn failover_release(
     State(st): State<Arc<AppState>>,
     Extension(user): Extension<User>,
+    axum::extract::Query(q): axum::extract::Query<ReleaseQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     need(&user, Role::Admin)?;
     let f = st.failover.as_ref().ok_or_else(no_failover)?;
-    f.release(&st.queue)
+    let force = q.force;
+    f.release(&st.queue, force)
         .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
     tracing::warn!(user = %user.name, "failover: standby released by an administrator");
     Ok(Json(f.status()))
@@ -725,10 +734,28 @@ async fn replica_job(
     if f.role() != crate::failover::PairRole::Standby {
         return Err(bad("this agent is not a standby"));
     }
-    tokio::task::spawn_blocking(move || f.store_replica(&job))
-        .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+    if st.queue.printer(&job.printer).is_none() {
+        return Err(bad(format!(
+            "no printer `{}` on this standby; configure the same printers on both agents",
+            job.printer
+        )));
+    }
+    let st2 = st.clone();
+    let replicator = user.name.clone();
+    tokio::task::spawn_blocking(move || {
+        f.store_replica(&job)?;
+        // Who sent the copy, next to who asked for the job on the primary.
+        st2.queue
+            .record_event(
+                "job_replicated",
+                &job,
+                Some(format!("copy from `{replicator}`")),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
     Ok(Json(json!({ "stored": true })))
 }
 

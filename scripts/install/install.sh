@@ -55,6 +55,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Old versions are deleted from the prefix, so it must be AnooMark's own folder.
+case "$prefix" in
+    */anoomark|*/anoomark-*) ;;
+    *)
+        echo "Error: --prefix must be a folder of its own named anoomark (e.g. /opt/anoomark), not $prefix" >&2
+        exit 1
+        ;;
+esac
+
+# Secrets and the config are created readable by root only, then opened up.
+umask 077
+
 if [ -n "$archive_path" ] && [ -z "$sums_path" ]; then
     echo "Error: --sums is required when --archive is specified." >&2
     exit 1
@@ -165,10 +177,13 @@ fi
 
 version_dir="${prefix}/${version}"
 mkdir -p "$version_dir"
+chmod 0755 "$prefix" "$version_dir"
 cp "${extracted_folder}/anoomark" "${extracted_folder}/anoomark-agent" "${version_dir}/"
 chmod 0755 "${version_dir}/anoomark" "${version_dir}/anoomark-agent"
 
 mkdir -p /etc/anoomark
+chgrp anoomark /etc/anoomark
+chmod 0750 /etc/anoomark
 mkdir -p /var/lib/anoomark
 chown anoomark:anoomark /var/lib/anoomark
 chmod 0750 /var/lib/anoomark
@@ -232,6 +247,7 @@ LockPersonality=yes
 WantedBy=multi-user.target
 EOF
 
+chmod 0644 /etc/systemd/system/anoomark-agent.service
 systemctl daemon-reload
 
 listen_addr="127.0.0.1:8080"
@@ -286,6 +302,11 @@ fi
 keep_current=$(readlink -f "${prefix}/current" || true)
 keep_previous=$(readlink -f "${prev_target:-}" 2>/dev/null || true)
 while IFS= read -r dir; do
+    # Only version folders (0.1.0, 0.2.0-rc1, custom) are ever removed.
+    case "$(basename "$dir")" in
+        [0-9]*.[0-9]*.[0-9]*|custom) ;;
+        *) continue ;;
+    esac
     d=$(readlink -f "$dir")
     if [ "$d" != "$keep_current" ] && [ "$d" != "$keep_previous" ]; then
         rm -rf "$dir"

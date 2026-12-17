@@ -19,8 +19,10 @@ takes new jobs, so no accepted label is lost.
    still accepted and copied with the next heartbeat).
 2. Every `heartbeat_secs` (default 2) the primary tells the standby which jobs
    have finished, and the standby deletes those copies.
-3. If the standby hears nothing for `takeover_after_secs` (default 30), it
-   takes over: each copy gets a `job_taken_over` audit record and prints, and
+3. If the standby, having heard the primary at least once since it
+   started, then hears nothing for `takeover_after_secs` (default 30), it
+   takes over (a standby that has never heard its primary, because of a
+   wrong token or address, logs an error and does not take over): each copy gets a `job_taken_over` audit record and prints, and
    the standby starts answering `/healthz` with 200 and accepting jobs.
 4. A passive agent answers `/healthz` with **503** and refuses jobs with 503.
    Point your load balancer, DNS failover or Cloudflare Tunnel health check at
@@ -28,9 +30,15 @@ takes new jobs, so no accepted label is lost.
 5. When the primary comes back, its next heartbeat learns that the standby is
    active. It drops the jobs the standby took over (`job_handed_over` in its
    audit log), keeps printing any job the standby never received, and stays
-   passive.
-6. To hand printing back, an administrator calls
-   `POST /v1/failover/release` on the standby once its queue is empty. The
+   passive. A restarted primary holds the jobs in its spool until it has
+   asked the standby, so it does not reprint what the standby printed. A
+   restarted standby remembers that it took over.
+6. If the standby then becomes unreachable for `takeover_after_secs` while
+   the primary is passive, the primary takes jobs back (the site must keep
+   printing) and logs it.
+7. To hand printing back, an administrator calls
+   `POST /v1/failover/release` on the standby once its queue is empty (or
+   with `?force=true`, letting jobs still waiting there finish there). The
    primary becomes active again within a heartbeat.
 
 ## Configuration
@@ -63,6 +71,10 @@ standby, seconds since the last heartbeat. The fleet view shows
 `primary (active)` or `standby (passive)`.
 
 ## Limits
+
+- **A job accepted while the standby is unreachable** exists only on the
+  primary until it is copied (retried every heartbeat, up to 20 times). If
+  the primary dies in that window, that job is not printed by the standby.
 
 - **At least once.** A job the primary was sending when it died may print
   twice: once from the primary, once from the standby's copy. Delivery was

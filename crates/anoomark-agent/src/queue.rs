@@ -67,6 +67,8 @@ pub struct Queue {
     /// Ids of finished jobs not yet reported to a failover standby, when
     /// failover is on.
     finished_log: Mutex<Option<Vec<Uuid>>>,
+    /// Spooled jobs held back at start-up until [`Queue::resume_held`].
+    held: Mutex<Option<Vec<Job>>>,
 }
 
 struct PrinterSlot {
@@ -106,7 +108,10 @@ pub enum SubmitError {
 
 impl Queue {
     /// Create the queue, start one worker per printer, and resume any jobs
-    /// left in the spool.
+    /// left in the spool, unless `hold_resume` (a failover primary must
+    /// first learn which jobs its standby printed; see
+    /// [`Queue::resume_held`]).
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         printers: &[PrinterConfig],
         spool: Spool,
@@ -114,6 +119,7 @@ impl Queue {
         status_interval: Duration,
         audit: Arc<AuditLog>,
         alerter: Arc<Alerter>,
+        hold_resume: bool,
     ) -> std::io::Result<Arc<Self>> {
         let mut slots = HashMap::new();
         let mut receivers = Vec::new();
@@ -144,26 +150,58 @@ impl Queue {
             audit,
             alerter,
             finished_log: Mutex::new(None),
+            held: Mutex::new(Some(Vec::new())),
         });
         for (name, rx) in receivers {
             tokio::spawn(worker(q.clone(), name, rx));
         }
-        for mut job in pending {
+        for job in pending {
             if !q.printers.contains_key(&job.printer) {
                 tracing::warn!(job = %job.id, printer = %job.printer, "spooled job for unknown printer; leaving it in the spool");
                 continue;
             }
+            if let Some(h) = q.held.lock().unwrap().as_mut() {
+                h.push(job);
+            }
+        }
+        if !hold_resume {
+            q.resume_held(&std::collections::HashSet::new());
+        }
+        Ok(q)
+    }
+
+    /// Whether spooled jobs are still held back at start-up.
+    pub fn holding(&self) -> bool {
+        self.held.lock().unwrap().is_some()
+    }
+
+    /// Resume the jobs held at start-up, except those in `handed_over`
+    /// (printed by a failover standby), which are dropped. Only the first
+    /// call does anything.
+    pub fn resume_held(&self, handed_over: &std::collections::HashSet<Uuid>) {
+        let Some(held) = self.held.lock().unwrap().take() else {
+            return;
+        };
+        for mut job in held {
+            if handed_over.contains(&job.id) {
+                if let Err(e) = self.record("job_handed_over", &job, None) {
+                    tracing::error!(job = %job.id, "could not audit a handed-over job: {e}");
+                }
+                if let Err(e) = self.spool.remove(&job) {
+                    tracing::error!(job = %job.id, "could not remove a handed-over job from the spool: {e}");
+                }
+                continue;
+            }
             // Jobs spooled by a version without the audit log, or left by
             // a crash, print only with a record that says so.
-            if let Err(e) = q.record("job_resumed", &job, None) {
+            if let Err(e) = self.record("job_resumed", &job, None) {
                 tracing::error!(job = %job.id, "not resuming spooled job, the audit log refused it: {e}");
                 continue;
             }
             tracing::info!(job = %job.id, printer = %job.printer, "resuming spooled job");
             job.state = JobState::Queued;
-            q.enqueue(job);
+            self.enqueue(job);
         }
-        Ok(q)
     }
 
     /// Printer configuration by name.
@@ -217,6 +255,16 @@ impl Queue {
             self.alerter.audit_broken(&e.to_string());
         }
         res
+    }
+
+    /// Append an audit record about `job` with a given event name.
+    pub fn record_event(
+        &self,
+        event: &str,
+        job: &Job,
+        detail: Option<String>,
+    ) -> Result<(), AuditError> {
+        self.record(event, job, detail)
     }
 
     /// Tell the alerter a printer's current state.
