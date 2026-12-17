@@ -103,6 +103,7 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Agent: tamper-evident audit log of every accepted, printed and failed label (hash-chained JSON Lines, [details](docs/audit.md)) | ✅ |
 | Agent: template versions with four-eyes approval, named users with roles (print, edit, approve, audit) ([how](docs/template-approvals.md)) | ✅ |
 | Agent: browser label review at `/preview`: draft and approved version side by side with sample data, approve or reject in the page ([how](docs/template-approvals.md#reviewing-in-the-browser)) | ✅ |
+| Agent: alerts to Slack, Teams or any webhook when a printer errors or goes offline, a job fails or the audit log breaks ([how](docs/alerts.md)) | ✅ |
 | Agent: outbound-only mode, SNMP status | 🔜 |
 
 ## Roadmap

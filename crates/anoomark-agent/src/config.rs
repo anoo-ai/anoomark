@@ -56,6 +56,17 @@ pub struct Config {
     /// audit log records and the four-eyes approval rule needs.
     #[serde(default)]
     pub users: Vec<crate::users::UserConfig>,
+    /// Name of this agent or site, used in alerts and the fleet view.
+    #[serde(default = "default_site")]
+    pub site: String,
+    /// Webhooks to call when a printer errors or goes offline, a job fails
+    /// or the audit log stops accepting records.
+    #[serde(default)]
+    pub alerts: Vec<crate::alerts::AlertConfig>,
+    /// A printer must stay in error or offline this long before an alert,
+    /// so short blips do not page anyone.
+    #[serde(default = "default_alert_grace")]
+    pub alert_grace_secs: u64,
     /// Printers this agent drives.
     #[serde(default)]
     pub printers: Vec<PrinterConfig>,
@@ -97,6 +108,12 @@ fn default_listen() -> SocketAddr {
 }
 fn default_spool() -> PathBuf {
     PathBuf::from("spool")
+}
+fn default_site() -> String {
+    "agent".into()
+}
+fn default_alert_grace() -> u64 {
+    60
 }
 fn default_template_store() -> PathBuf {
     PathBuf::from("template-store")

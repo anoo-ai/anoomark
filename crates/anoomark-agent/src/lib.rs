@@ -12,6 +12,7 @@
 //! Dynamics 365 Supply Chain Management external label service
 //! ([`anoomark_d365`]).
 
+pub mod alerts;
 pub mod api;
 pub mod audit;
 pub mod config;
@@ -78,6 +79,12 @@ pub fn build(
         config.max_attempts,
         std::time::Duration::from_secs(config.status_interval_secs),
         audit,
+        alerts::Alerter::start(
+            config.alerts.clone(),
+            config.site.clone(),
+            Arc::new(alerts::HttpSender),
+            std::time::Duration::from_secs(config.alert_grace_secs),
+        ),
     )?;
     Ok(Arc::new(api::AppState {
         queue,

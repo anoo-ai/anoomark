@@ -17,6 +17,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::alerts::Alerter;
 use crate::audit::{AuditError, AuditLog, Entry};
 use crate::config::PrinterConfig;
 use crate::job::{now_ms, Job, JobState};
@@ -62,6 +63,7 @@ pub struct Queue {
     max_attempts: u32,
     status_interval: Duration,
     audit: Arc<AuditLog>,
+    alerter: Arc<Alerter>,
 }
 
 struct PrinterSlot {
@@ -108,6 +110,7 @@ impl Queue {
         max_attempts: u32,
         status_interval: Duration,
         audit: Arc<AuditLog>,
+        alerter: Arc<Alerter>,
     ) -> std::io::Result<Arc<Self>> {
         let mut slots = HashMap::new();
         let mut receivers = Vec::new();
@@ -136,6 +139,7 @@ impl Queue {
             max_attempts,
             status_interval,
             audit,
+            alerter,
         });
         for (name, rx) in receivers {
             tokio::spawn(worker(q.clone(), name, rx));
@@ -204,7 +208,27 @@ impl Queue {
             copies: Some(job.copies).filter(|c| *c > 0),
             detail,
         };
-        self.audit.append(entry, now_ms()).map(|_| ())
+        let res = self.audit.append(entry, now_ms()).map(|_| ());
+        if let Err(e) = &res {
+            self.alerter.audit_broken(&e.to_string());
+        }
+        res
+    }
+
+    /// Tell the alerter a printer's current state.
+    fn report(&self, slot: &PrinterSlot) {
+        let (state, problems) = {
+            let st = slot.status.lock().unwrap();
+            (
+                st.state,
+                st.problems
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        self.alerter
+            .printer_state(&slot.config.name, state, &problems);
     }
 
     fn enqueue(&self, job: Job) {
@@ -428,6 +452,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
             _ = idle.tick() => {
                 if poll {
                     let _ = check(slot).await;
+                    q.report(slot);
                 }
                 continue;
             }
@@ -437,7 +462,9 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
             j.state = JobState::Printing;
             j.attempts += 1;
         }) {
-            let sent = match check(slot).await {
+            let checked = check(slot).await;
+            q.report(slot);
+            let sent = match checked {
                 Check::Go => send(&address, job.payload.as_bytes())
                     .await
                     .map_err(|e| format!("{address}: {e}")),
@@ -484,6 +511,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                     st.queued = st.queued.saturating_sub(1);
                     st.last_success_ms = Some(now_ms());
                     drop(st);
+                    q.report(slot);
                     tracing::info!(job = %id, printer = %name, "printed");
                     q.finish(id);
                     break;
@@ -494,6 +522,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                         st.state = "offline";
                         st.last_error = Some(msg.clone());
                     }
+                    q.report(slot);
                     let give_up = q.max_attempts > 0 && job.attempts >= q.max_attempts;
                     let job = q.update(id, |j| {
                         j.state = if give_up {
@@ -511,6 +540,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                             }
                             let _ = q.spool.fail(job);
                         }
+                        q.alerter.job_failed(&name, &id.to_string(), &msg);
                         let mut st = slot.status.lock().unwrap();
                         st.queued = st.queued.saturating_sub(1);
                         drop(st);
