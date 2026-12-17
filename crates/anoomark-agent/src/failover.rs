@@ -640,6 +640,11 @@ impl Failover {
             tracing::error!("failover: could not read job copies: {e}");
             Vec::new()
         });
+        // Record the takeover before any copy can print, so a standby that
+        // stops mid-takeover still reports these jobs as taken when it
+        // restarts, and the primary does not print them again.
+        let planned: Vec<Uuid> = jobs.iter().map(|j| j.id).collect();
+        self.write_marker(&planned);
         let mut taken = Vec::new();
         for job in jobs {
             let id = job.id;
@@ -654,18 +659,24 @@ impl Failover {
             }
         }
         let n = taken.len();
-        // Remember the takeover across a restart, so a restarted standby
-        // does not quietly hand printing back.
+        if n != planned.len() {
+            self.write_marker(&taken);
+        }
+        self.inner.lock().unwrap().taken_over = taken;
+        n
+    }
+
+    /// Remember a takeover across a restart, so a restarted standby does
+    /// not quietly hand printing back.
+    fn write_marker(&self, taken: &[Uuid]) {
         let marker = self.cfg.replica_dir.join(ACTIVE_MARKER);
         let body = serde_json::to_vec(&Marker {
-            taken_over: taken.clone(),
+            taken_over: taken.to_vec(),
         })
         .unwrap_or_default();
         if let Err(e) = crate::fsutil::write_atomic(&marker, &body) {
             tracing::error!("failover: could not record the takeover on disk: {e}");
         }
-        self.inner.lock().unwrap().taken_over = taken;
-        n
     }
 
     /// Standby: hand printing back to the primary. Refused while jobs are

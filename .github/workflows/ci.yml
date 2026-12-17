@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 5 * * 1' # weekly, for the macOS job below
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,13 +38,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-targets
       - run: cargo test --workspace --doc
+
+  # Hosted macOS runners are often unavailable, which cancelled whole CI
+  # runs. macOS is not a target edge platform, so it runs weekly and on
+  # demand, and does not fail CI.
+  macos:
+    name: test (macos-latest, weekly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets
 
   arm64:
     name: test + footprint (linux arm64, real hardware)
