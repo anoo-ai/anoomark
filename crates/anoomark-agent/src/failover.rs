@@ -553,6 +553,16 @@ impl Failover {
             }
         }
         let replicas = self.replicas.as_ref()?;
+        // Active first: no more copies are stored while the copies held
+        // are being taken over.
+        {
+            let mut i = self.inner.lock().unwrap();
+            Self::set_mode(
+                &mut i,
+                Mode::Active,
+                "no heartbeat from the primary; taking over",
+            );
+        }
         let jobs = replicas.load().unwrap_or_else(|e| {
             tracing::error!("failover: could not read job copies: {e}");
             Vec::new()
@@ -581,13 +591,7 @@ impl Failover {
         if let Err(e) = crate::fsutil::write_atomic(&marker, &body) {
             tracing::error!("failover: could not record the takeover on disk: {e}");
         }
-        let mut i = self.inner.lock().unwrap();
-        i.taken_over = taken;
-        Self::set_mode(
-            &mut i,
-            Mode::Active,
-            "no heartbeat from the primary; taking over",
-        );
+        self.inner.lock().unwrap().taken_over = taken;
         Some(n)
     }
 
