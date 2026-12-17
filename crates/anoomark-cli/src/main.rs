@@ -50,6 +50,23 @@ enum Cmd {
         #[arg(short, long, default_value = "label.svg")]
         out: PathBuf,
     },
+    /// Import an existing ZPL label (printed to file by BarTender, NiceLabel,
+    /// Loftware, D365 or any other system) as an AnooMark JSON template.
+    /// `^FN` variable fields become placeholders; anything not imported is
+    /// listed as a warning.
+    Import {
+        /// ZPL file, or `-` for stdin.
+        zpl: PathBuf,
+        /// Resolution the ZPL was written for, in dots per inch.
+        #[arg(long, default_value_t = 203)]
+        dpi: u32,
+        /// Template name (default: the file name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Output template file (default: stdout).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
     /// Report ZPL commands the previewer does not understand or approximates.
     Lint {
         /// ZPL file, or `-` for stdin.
@@ -226,6 +243,37 @@ fn main() -> Result<()> {
             std::fs::write(&out, label.to_svg())
                 .with_context(|| format!("writing {}", out.display()))?;
             eprintln!("wrote {} ({} shapes)", out.display(), label.shapes.len());
+        }
+        Cmd::Import {
+            zpl,
+            dpi,
+            name,
+            out,
+        } => {
+            let name = name.unwrap_or_else(|| {
+                zpl.file_stem()
+                    .map_or("imported".into(), |s| s.to_string_lossy().into_owned())
+            });
+            let imp = anoomark_core::import_zpl(&read_input(&zpl)?, dpi, &name);
+            for w in &imp.warnings {
+                eprintln!("warning: {w}");
+            }
+            let json = serde_json::to_string_pretty(&imp.template)?
+                + "
+";
+            match out {
+                Some(p) => {
+                    std::fs::write(&p, json).with_context(|| format!("writing {}", p.display()))?;
+                    eprintln!(
+                        "wrote {} ({} elements, {} fields, {} warnings)",
+                        p.display(),
+                        imp.template.elements.len(),
+                        imp.template.fields.len(),
+                        imp.warnings.len()
+                    );
+                }
+                None => print!("{json}"),
+            }
         }
         Cmd::Lint { zpl } => {
             let label = anoomark_zpl::render(&read_input(&zpl)?, 203);

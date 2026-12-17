@@ -46,3 +46,10 @@ path = "fuzz_targets/template_compile.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zpl_import"
+path = "fuzz_targets/zpl_import.rs"
+test = false
+doc = false
+bench = false

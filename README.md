@@ -56,6 +56,9 @@ anoomark preview label.zpl -o label.svg
 # Lint ZPL: list commands the previewer does not support or approximates
 anoomark lint label.zpl
 
+# Import a label your current system prints (see docs/import.md)
+anoomark import existing-label.zpl --dpi 203 -o template.json
+
 # Send to a network printer's raw port
 anoomark send label.zpl --printer 192.168.1.50:9100
 
@@ -88,6 +91,7 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Field binding with required/default/length/numeric validation | ✅ |
 | Compile to ZPL II with safe escaping of field data (`^FH`) | ✅ |
 | ZPL parser (incl. `^CC`/`^CT` prefix changes) | ✅ |
+| Import existing ZPL labels (printed or `^DF`/`^FN` stored formats) as templates ([how](docs/import.md)) | ✅ |
 | SVG preview: text, boxes, lines, Code 128, QR, Data Matrix (incl. GS1), logos (`^GF`), rotated fields | ✅ |
 | Code 128 encoder with automatic subset B/C switching | ✅ |
 | Text blocks and stored graphics (`^XG`) in preview | 🔜 |
