@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 ANOO Intelligence, LLC
-// Drafted by Google Gemini 4 Neon (via Antigravity CLI), reviewed and tested by the maintainers.
+// Decoder drafted by Google Gemini 4 Neon, encoder by Gemini 3.8 Flash (via Antigravity CLI);
+// reviewed and tested by the maintainers. See docs/ai-provenance.md.
 
 //! Decoder for ZPL `^GF` (Graphic Field) format `A` data.
 //!
@@ -306,6 +307,289 @@ fn write_repeated_nibble(
     nibble_pos
 }
 
+// ---- Encoder: drafted by Google Gemini 3.8 Flash (via Antigravity CLI), reviewed and tested by the maintainers. ----
+
+const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Encodes a 1-bit [`Bitmap`] into the `data` portion of a ZPL `^GF` command
+/// using Zebra's Alternative Data Compression Scheme.
+///
+/// Each horizontal row of the bitmap is encoded as uppercase ASCII hex nibbles:
+/// - If a row is identical to the row immediately preceding it, it is encoded
+///   as a single colon (`:`).
+/// - Otherwise, trailing zero (`0`) digits are stripped and replaced with a comma
+///   (`,`), or trailing one (`F`) digits are stripped and replaced with an
+///   exclamation mark (`!`), whichever is shorter (with no marker if the row
+///   ends neither way). A row that is entirely zero is encoded as `,`.
+/// - Remaining digits are run-length encoded: a run of $n \ge 2$ identical
+///   digits is written as repeat-count characters followed by the digit, where
+///   the count is the sum of `g`..`z` (multiples of 20 from 20 to 400, largest
+///   first, repeated as needed for n > 400) plus `G`..`Y` (1 to 19). Single
+///   digits are written as-is.
+/// - No newlines are emitted.
+///
+/// Decoding the returned string with [`decode_graphic_field`] produces a bitmap
+/// identical to `bitmap`.
+#[must_use]
+pub fn encode_ascii_compressed(bitmap: &Bitmap) -> String {
+    if bitmap.bytes_per_row == 0 || bitmap.rows == 0 || bitmap.data.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    let mut prev_row: Option<&[u8]> = None;
+    let mut nibbles = Vec::with_capacity(bitmap.bytes_per_row * 2);
+
+    for row in bitmap
+        .data
+        .chunks_exact(bitmap.bytes_per_row)
+        .take(bitmap.rows)
+    {
+        if let Some(prev) = prev_row {
+            if row == prev {
+                out.push(':');
+                continue;
+            }
+        }
+        prev_row = Some(row);
+
+        nibbles.clear();
+        for &byte in row {
+            nibbles.push(byte >> 4);
+            nibbles.push(byte & 0x0F);
+        }
+
+        let mut trailing_zeros = 0;
+        while trailing_zeros < nibbles.len() && nibbles[nibbles.len() - 1 - trailing_zeros] == 0 {
+            trailing_zeros += 1;
+        }
+
+        let mut trailing_fs = 0;
+        while trailing_fs < nibbles.len() && nibbles[nibbles.len() - 1 - trailing_fs] == 0x0F {
+            trailing_fs += 1;
+        }
+
+        let (remaining, marker) = if trailing_zeros > 0 {
+            (&nibbles[..nibbles.len() - trailing_zeros], Some(','))
+        } else if trailing_fs > 0 {
+            (&nibbles[..nibbles.len() - trailing_fs], Some('!'))
+        } else {
+            (&nibbles[..], None)
+        };
+
+        let mut i = 0;
+        while i < remaining.len() {
+            let nibble = remaining[i];
+            let mut run_len = 1;
+            while i + run_len < remaining.len() && remaining[i + run_len] == nibble {
+                run_len += 1;
+            }
+            push_rle_run(&mut out, nibble, run_len);
+            i += run_len;
+        }
+
+        if let Some(m) = marker {
+            out.push(m);
+        }
+    }
+
+    out
+}
+
+/// Formats a 1-bit [`Bitmap`] as a complete ZPL `^GF` graphic field command.
+///
+/// The returned string has the format:
+/// `^GFA,{total},{total},{bytes_per_row},{data}^FS`
+/// where `{total}` is `bitmap.data.len()`, `{bytes_per_row}` is
+/// `bitmap.bytes_per_row`, and `{data}` is the compressed payload produced by
+/// [`encode_ascii_compressed`].
+#[must_use]
+pub fn gf_command(bitmap: &Bitmap) -> String {
+    let total = bitmap.data.len();
+    let data = encode_ascii_compressed(bitmap);
+    format!("^GFA,{total},{total},{},{data}^FS", bitmap.bytes_per_row)
+}
+
+fn push_rle_run(out: &mut String, nibble: u8, mut count: usize) {
+    if count == 0 {
+        return;
+    }
+    if count == 1 {
+        out.push(char::from(HEX_DIGITS[(nibble & 0x0F) as usize]));
+        return;
+    }
+
+    while count >= 400 {
+        out.push('z');
+        count -= 400;
+    }
+
+    let mult = count / 20;
+    if mult > 0 {
+        let ch = char::from(b'g' + mult as u8 - 1);
+        out.push(ch);
+        count %= 20;
+    }
+
+    if count > 0 {
+        let ch = char::from(b'G' + count as u8 - 1);
+        out.push(ch);
+    }
+
+    out.push(char::from(HEX_DIGITS[(nibble & 0x0F) as usize]));
+}
+
+#[cfg(test)]
+mod encoder_tests {
+    use super::*;
+
+    fn assert_round_trip(bm: &Bitmap) {
+        let encoded = encode_ascii_compressed(bm);
+        let decoded = decode_graphic_field(bm.data.len(), bm.bytes_per_row, &encoded)
+            .expect("decoding encoded graphic field must succeed");
+        assert_eq!(&decoded, bm);
+    }
+
+    #[test]
+    fn round_trip_all_zero() {
+        let bm = Bitmap {
+            bytes_per_row: 4,
+            rows: 8,
+            data: vec![0x00; 32],
+        };
+        let encoded = encode_ascii_compressed(&bm);
+        assert_eq!(encoded, ",:::::::");
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn round_trip_all_0xff() {
+        let bm = Bitmap {
+            bytes_per_row: 4,
+            rows: 8,
+            data: vec![0xFF; 32],
+        };
+        let encoded = encode_ascii_compressed(&bm);
+        assert_eq!(encoded, "!:::::::");
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn round_trip_checkerboard() {
+        let bytes_per_row = 8;
+        let rows = 8;
+        let mut data = Vec::with_capacity(bytes_per_row * rows);
+        for r in 0..rows {
+            for c in 0..bytes_per_row {
+                data.push(if (r + c) % 2 == 0 { 0xAA } else { 0x55 });
+            }
+        }
+        let bm = Bitmap {
+            bytes_per_row,
+            rows,
+            data,
+        };
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn round_trip_repeated_rows() {
+        let bytes_per_row = 4;
+        let row_a = vec![0x12, 0x34, 0x56, 0x78];
+        let row_b = vec![0xDE, 0xAD, 0xBE, 0xEF];
+        let row_c = vec![0x00, 0x00, 0x00, 0x01];
+
+        let mut data = Vec::new();
+        data.extend_from_slice(&row_a);
+        data.extend_from_slice(&row_a);
+        data.extend_from_slice(&row_b);
+        data.extend_from_slice(&row_b);
+        data.extend_from_slice(&row_b);
+        data.extend_from_slice(&row_c);
+        data.extend_from_slice(&row_a);
+
+        let bm = Bitmap {
+            bytes_per_row,
+            rows: 7,
+            data,
+        };
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn round_trip_fifty_byte_wide_identical() {
+        let bytes_per_row = 50;
+        let rows = 3;
+        let bm = Bitmap {
+            bytes_per_row,
+            rows,
+            data: vec![0xAA; bytes_per_row * rows],
+        };
+        let encoded = encode_ascii_compressed(&bm);
+        // 50 bytes = 100 nibbles of 'A', 100 = 5 * 20 -> 'k' ('g'-range)
+        assert_eq!(encoded, "kA::");
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn round_trip_pseudo_random_lcg() {
+        let bytes_per_row = 32;
+        let rows = 64;
+        let mut state: u64 = 0x1234_5678_9ABC_DEF0;
+        let mut data = vec![0u8; bytes_per_row * rows];
+        for byte in &mut data {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *byte = (state >> 33) as u8;
+        }
+        let bm = Bitmap {
+            bytes_per_row,
+            rows,
+            data,
+        };
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn test_gf_command_format() {
+        let bm = Bitmap {
+            bytes_per_row: 2,
+            rows: 2,
+            data: vec![0x00, 0x00, 0x00, 0x00],
+        };
+        let cmd = gf_command(&bm);
+        assert_eq!(cmd, "^GFA,4,4,2,,:^FS");
+    }
+
+    #[test]
+    fn round_trip_large_run() {
+        // 250 bytes = 500 nibbles: 400 ('z') + 100 ('k') of '3'
+        let bytes_per_row = 250;
+        let rows = 1;
+        let bm = Bitmap {
+            bytes_per_row,
+            rows,
+            data: vec![0x33; bytes_per_row * rows],
+        };
+        let encoded = encode_ascii_compressed(&bm);
+        assert_eq!(encoded, "zk3");
+        assert_round_trip(&bm);
+    }
+
+    #[test]
+    fn round_trip_trailing_f() {
+        let bm = Bitmap {
+            bytes_per_row: 4,
+            rows: 2,
+            data: vec![0x12, 0x34, 0xFF, 0xFF, 0x12, 0x34, 0xFF, 0xFF],
+        };
+        let encoded = encode_ascii_compressed(&bm);
+        assert_eq!(encoded, "1234!:");
+        assert_round_trip(&bm);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use miniz_oxide::deflate::compress_to_vec_zlib;
@@ -589,5 +873,36 @@ mod maintainer_tests {
         if let Ok(m) = decode_graphic_field(16, 2, ":Z64:eJztwTEBAAAAwqD1T20IX6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD4DAPAAAQ==:0000") {
             assert_eq!(m.data.len(), 16);
         }
+    }
+
+    fn round_trip(bpr: usize, data: Vec<u8>) -> String {
+        let bm = Bitmap {
+            bytes_per_row: bpr,
+            rows: data.len() / bpr,
+            data,
+        };
+        let s = encode_ascii_compressed(&bm);
+        assert_eq!(
+            decode_graphic_field(bm.data.len(), bpr, &s).unwrap(),
+            bm,
+            "{s}"
+        );
+        s
+    }
+
+    #[test]
+    fn encoder_round_trips() {
+        assert_eq!(round_trip(2, vec![0, 0]), ",");
+        assert_eq!(round_trip(2, vec![0xFF, 0xFF]), "!");
+        assert_eq!(round_trip(2, vec![0xAB, 0xCD, 0xAB, 0xCD]), "ABCD:");
+        assert_eq!(round_trip(3, vec![0x11, 0x10, 0x00]), "I1,");
+        assert!(round_trip(300, vec![0x55; 300]).len() < 10);
+        let mut x: u32 = 7;
+        let mut v = Vec::new();
+        for _ in 0..4000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            v.push(if x >> 28 > 10 { (x >> 16) as u8 } else { 0 });
+        }
+        round_trip(40, v);
     }
 }

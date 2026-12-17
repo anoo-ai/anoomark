@@ -34,6 +34,28 @@ pub(crate) fn escape_field(s: &str) -> (bool, String) {
     (true, out)
 }
 
+/// ZPL field orientation for a validated rotation in degrees.
+fn orientation(rotation: u16) -> char {
+    match rotation {
+        90 => 'R',
+        180 => 'I',
+        270 => 'B',
+        _ => 'N',
+    }
+}
+
+/// Parse and check GS1 element strings (check digits, AI formats, pairings).
+fn gs1(value: &str) -> Result<anoomark_gs1::Message> {
+    let msg = anoomark_gs1::Message::parse(value)
+        .map_err(|e| crate::Error::Template(format!("GS1 data `{value}`: {e}")))?;
+    if msg.elements().iter().any(|e| e.value.contains(['(', ')'])) {
+        return Err(crate::Error::Template(
+            "GS1 values containing parentheses are not supported".into(),
+        ));
+    }
+    Ok(msg)
+}
+
 fn field_data(out: &mut String, prefix: &str, data: &str) {
     let (fh, esc) = escape_field(data);
     if fh {
@@ -62,9 +84,11 @@ impl Template {
                     y_mm,
                     height_mm,
                     content,
+                    rotation,
                 } => {
                     let h = d(*height_mm).max(1);
-                    let _ = write!(z, "^FO{},{}^A0N,{h},{h}", d(*x_mm), d(*y_mm));
+                    let o = orientation(*rotation);
+                    let _ = write!(z, "^FO{},{}^A0{o},{h},{h}", d(*x_mm), d(*y_mm));
                     field_data(&mut z, "", &render(content, &values)?);
                 }
                 Element::Box {
@@ -92,15 +116,33 @@ impl Template {
                     module_dots,
                     human_readable,
                     content,
+                    rotation,
                 } => {
                     let value = render(content, &values)?;
                     let m = (*module_dots).clamp(1, 10);
+                    let o = orientation(*rotation);
+                    let hr = if *human_readable { 'Y' } else { 'N' };
                     let _ = write!(z, "^FO{},{}", d(*x_mm), d(*y_mm));
                     match symbology {
                         Symbology::Code128 => {
-                            let hr = if *human_readable { 'Y' } else { 'N' };
-                            let _ = write!(z, "^BY{m}^BCN,{},{hr},N,N", d(*height_mm).max(1));
+                            let _ = write!(z, "^BY{m}^BC{o},{},{hr},N,N", d(*height_mm).max(1));
                             field_data(&mut z, "", &value);
+                        }
+                        Symbology::Gs1_128 => {
+                            let msg = gs1(&value)?;
+                            // Mode D (UCC/EAN): the printer inserts FNC1s
+                            // and prints the bracketed human-readable line.
+                            let _ = write!(z, "^BY{m}^BC{o},{},{hr},N,N,D", d(*height_mm).max(1));
+                            field_data(&mut z, "", &msg.to_bracketed());
+                        }
+                        Symbology::Gs1DataMatrix => {
+                            let msg = gs1(&value)?;
+                            // Escape character '|': "|1" is FNC1 (leading:
+                            // GS1 mode; later: separator). GS1 data never
+                            // contains '|' (not in GS1 character set 82).
+                            let data = msg.to_barcode_data().replace(anoomark_gs1::GS, "|1");
+                            let _ = write!(z, "^BX{o},{m},200,,,,|");
+                            field_data(&mut z, "|1", &data);
                         }
                         Symbology::Qr => {
                             // Model 2, magnification m; "QA," = error level Q, automatic input mode.
@@ -109,10 +151,26 @@ impl Template {
                         }
                         Symbology::DataMatrix => {
                             // Quality 200 = ECC 200.
-                            let _ = write!(z, "^BXN,{m},200");
+                            let _ = write!(z, "^BX{o},{m},200");
                             field_data(&mut z, "", &value);
                         }
                     }
+                }
+                Element::Image {
+                    x_mm,
+                    y_mm,
+                    width_mm,
+                    png_base64,
+                    threshold,
+                } => {
+                    let bm = crate::image::to_bitmap(png_base64, d(*width_mm).max(1), *threshold)?;
+                    let _ = write!(
+                        z,
+                        "^FO{},{}{}",
+                        d(*x_mm),
+                        d(*y_mm),
+                        anoomark_zpl::gf::gf_command(&bm)
+                    );
                 }
             }
             z.push('\n');
@@ -162,5 +220,80 @@ mod tests {
             t.compile_zpl(&Data::new(), 203),
             Err(crate::Error::UndeclaredField("nope".into()))
         );
+    }
+
+    fn one(el: &str, data: &[(&str, &str)]) -> Result<String> {
+        let t = Template::from_json(&format!(
+            r#"{{"name":"t","width_mm":50,"height_mm":30,
+                "fields":[{{"name":"gtin"}},{{"name":"lot"}}],"elements":[{el}]}}"#
+        ))
+        .unwrap();
+        let mut d = Data::new();
+        for (k, v) in data {
+            d.insert((*k).into(), (*v).into());
+        }
+        t.compile_zpl(&d, 203)
+    }
+
+    #[test]
+    fn gs1_128_uses_mode_d_and_checks_digits() {
+        let el = r#"{"type":"barcode","symbology":"gs1_128","x_mm":1,"y_mm":1,
+            "content":"(01){{gtin}}(10){{lot}}"}"#;
+        let z = one(el, &[("gtin", "09506000134352"), ("lot", "A1")]).unwrap();
+        assert!(
+            z.contains("^BCN,96,Y,N,N,D^FD(01)09506000134352(10)A1^FS"),
+            "{z}"
+        );
+        let bad = one(el, &[("gtin", "09506000134353"), ("lot", "A1")]);
+        assert!(matches!(bad, Err(crate::Error::Template(m)) if m.contains("GS1")));
+    }
+
+    #[test]
+    fn gs1_data_matrix_escapes_fnc1() {
+        let el = r#"{"type":"barcode","symbology":"gs1_data_matrix","x_mm":0,"y_mm":0,
+            "module_dots":4,"content":"(10){{lot}}(01){{gtin}}(21)S1"}"#;
+        let z = one(el, &[("gtin", "09506000134352"), ("lot", "L7")]).unwrap();
+        // Pre-defined-length AI 01 first, then variable fields split by FNC1.
+        assert!(
+            z.contains("^BXN,4,200,,,,|^FD|1010950600013435210L7|121S1^FS"),
+            "{z}"
+        );
+    }
+
+    #[test]
+    fn rotation_maps_to_orientation() {
+        let el = r#"{"type":"text","x_mm":0,"y_mm":0,"height_mm":3,"content":"x","rotation":90},
+            {"type":"barcode","symbology":"code128","x_mm":0,"y_mm":0,"content":"1","rotation":270},
+            {"type":"barcode","symbology":"data_matrix","x_mm":0,"y_mm":0,"content":"1","rotation":180}"#;
+        let z = one(el, &[]).unwrap();
+        assert!(z.contains("^A0R,24,24"), "{z}");
+        assert!(z.contains("^BCB,"), "{z}");
+        assert!(z.contains("^BXI,"), "{z}");
+        let bad = r#"{"type":"text","x_mm":0,"y_mm":0,"height_mm":3,"content":"x","rotation":45}"#;
+        assert!(one(bad, &[]).is_err());
+    }
+
+    #[test]
+    fn image_compiles_to_graphic_field_and_previews() {
+        // 2x1 PNG: black, white; printed 4 mm wide at 203 dpi = 32 dots.
+        let png = crate::image::tests::gray_png(2, 1, &[0, 255]);
+        let el =
+            format!(r#"{{"type":"image","x_mm":0,"y_mm":0,"width_mm":4,"png_base64":"{png}"}}"#);
+        let z = one(&el, &[]).unwrap();
+        // 32 dots wide = 4 bytes per row, 16 rows (aspect 2:1).
+        assert!(z.contains("^FO0,0^GFA,64,64,4,"), "{z}");
+        let label = anoomark_zpl::render(&z, 203);
+        assert!(label.warnings.is_empty(), "{:?}", label.warnings);
+        // Left half black on every row: one 16-dot run per row.
+        let rects: Vec<_> = label
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                anoomark_zpl::Shape::Rect { x, w, .. } => Some((*x, *w)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 16);
+        assert!(rects.iter().all(|r| *r == (0.0, 16.0)), "{rects:?}");
     }
 }

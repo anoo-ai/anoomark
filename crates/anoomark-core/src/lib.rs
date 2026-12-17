@@ -29,6 +29,7 @@
 //! ```
 
 mod bind;
+mod image;
 mod model;
 mod zpl;
 

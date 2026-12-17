@@ -82,7 +82,8 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 
 | Capability | Status |
 |---|---|
-| Declarative JSON templates in millimetres, resolution-independent | ✅ |
+| Declarative JSON templates in millimetres, resolution-independent ([format](docs/templates.md)) | ✅ |
+| Templates: Code 128, GS1-128 and GS1 Data Matrix with check-digit validation, QR, Data Matrix, logos (PNG), rotation | ✅ |
 | Field binding with required/default/length/numeric validation | ✅ |
 | Compile to ZPL II with safe escaping of field data (`^FH`) | ✅ |
 | ZPL parser (incl. `^CC`/`^CT` prefix changes) | ✅ |

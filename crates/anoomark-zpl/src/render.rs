@@ -77,9 +77,19 @@ pub struct Label {
 #[derive(Clone, Copy)]
 enum Pending {
     None,
-    Code128 { h: f64, hr: bool, above: bool },
-    Qr { mag: f64 },
-    DataMatrix { mag: f64, esc: char },
+    Code128 {
+        h: f64,
+        hr: bool,
+        above: bool,
+        gs1: bool,
+    },
+    Qr {
+        mag: f64,
+    },
+    DataMatrix {
+        mag: f64,
+        esc: char,
+    },
 }
 
 /// Field orientation: N (normal), R (90° clockwise), I (180°), B (270°).
@@ -234,9 +244,12 @@ impl State {
                     h: n(1).unwrap_or(self.bar_h),
                     hr: a.get(2).is_none_or(|v| *v != "N"),
                     above: a.get(3).is_some_and(|v| *v == "Y"),
+                    gs1: a.get(5).is_some_and(|m| *m == "D"),
                 };
-                if a.get(5).is_some_and(|m| !m.is_empty() && *m != "N") {
-                    self.warn(cmd, "only Code 128 mode N (automatic subsets) is previewed");
+                if a.get(5)
+                    .is_some_and(|m| !matches!(*m, "" | "N" | "A" | "D"))
+                {
+                    self.warn(cmd, "Code 128 mode U is previewed as automatic");
                 }
             }
             "BQ" => {
@@ -350,12 +363,32 @@ impl State {
                     rotation: 0,
                 });
             }
-            (Pending::Code128 { h, hr, above }, Some(text)) => {
+            (Pending::Code128 { h, hr, above, gs1 }, Some(field)) => {
                 if baseline {
                     y -= h;
                 }
-                match code128::encode(&text) {
-                    Ok(widths) => {
+                // Mode D: bracketed GS1 data, printed with brackets. Other
+                // modes: ">8" is FNC1 and subset codes are dropped.
+                let encoded = if gs1 {
+                    code128::from_gs1_parens(&field)
+                } else {
+                    let (input, problems) = code128::from_zpl_invocations(&field);
+                    for p in problems {
+                        self.warn(cmd, p);
+                    }
+                    let text = input
+                        .iter()
+                        .filter_map(|i| match i {
+                            code128::Input::Byte(b) => Some(char::from(*b)),
+                            code128::Input::Fnc1 => None,
+                        })
+                        .collect();
+                    Ok((input, text))
+                };
+                match encoded.and_then(|(input, text)| {
+                    code128::encode_input_widths(&input).map(|w| (w, text))
+                }) {
+                    Ok((widths, text)) => {
                         let mut cx = x;
                         for (i, wm) in widths.iter().enumerate() {
                             let w = f64::from(*wm) * self.module;
@@ -758,5 +791,37 @@ mod tests {
         }
         assert!(matches!(&l.shapes[1], Shape::Text { rotation: 0, .. }));
         assert!(l.to_svg().contains("rotate(90)"));
+    }
+
+    #[test]
+    fn gs1_128_mode_d_matches_invocation_codes() {
+        let d = render(
+            "^XA^BY2^FO0,0^BCN,50,Y,N,N,D^FD(01)09506000134352(10)A1^FS^XZ",
+            203,
+        );
+        let n = render(
+            "^XA^BY2^FO0,0^BCN,50,Y,N,N^FD>;>8010950600013435210A1^FS^XZ",
+            203,
+        );
+        assert!(
+            d.warnings.is_empty() && n.warnings.is_empty(),
+            "{:?}",
+            n.warnings
+        );
+        assert_eq!(rects(&d), rects(&n));
+        let hr = |l: &Label| {
+            l.shapes.iter().find_map(|s| match s {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(hr(&d).as_deref(), Some("(01)09506000134352(10)A1"));
+        assert_eq!(hr(&n).as_deref(), Some("010950600013435210A1"));
+        assert_eq!(
+            render("^XA^FO0,0^BCN,50,Y,N,N,D^FD01^FS^XZ", 203)
+                .warnings
+                .len(),
+            1
+        );
     }
 }
