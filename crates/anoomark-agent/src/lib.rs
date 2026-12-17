@@ -16,6 +16,7 @@ pub mod alerts;
 pub mod api;
 pub mod audit;
 pub mod config;
+pub mod failover;
 pub mod fleet;
 pub mod fsutil;
 pub mod job;
@@ -68,6 +69,11 @@ pub fn build(
         None => HashMap::new(),
     };
     fleet::validate(&config.fleet)?;
+    let failover = config
+        .failover
+        .clone()
+        .map(failover::Failover::new)
+        .transpose()?;
     let spool = spool::Spool::open(&config.spool_dir)?;
     let audit = Arc::new(audit::AuditLog::open(&config.audit_file).map_err(|e| {
         anyhow::anyhow!(
@@ -88,6 +94,9 @@ pub fn build(
             std::time::Duration::from_secs(config.alert_grace_secs),
         ),
     )?;
+    if let Some(f) = &failover {
+        failover::start(f.clone(), queue.clone());
+    }
     Ok(Arc::new(api::AppState {
         queue,
         templates,
@@ -95,5 +104,6 @@ pub fn build(
         users,
         site: config.site.clone(),
         fleet: config.fleet.clone(),
+        failover: failover.clone(),
     }))
 }

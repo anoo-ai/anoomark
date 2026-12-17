@@ -64,6 +64,9 @@ pub struct Queue {
     status_interval: Duration,
     audit: Arc<AuditLog>,
     alerter: Arc<Alerter>,
+    /// Ids of finished jobs not yet reported to a failover standby, when
+    /// failover is on.
+    finished_log: Mutex<Option<Vec<Uuid>>>,
 }
 
 struct PrinterSlot {
@@ -140,6 +143,7 @@ impl Queue {
             status_interval,
             audit,
             alerter,
+            finished_log: Mutex::new(None),
         });
         for (name, rx) in receivers {
             tokio::spawn(worker(q.clone(), name, rx));
@@ -262,7 +266,92 @@ impl Queue {
         Some(job.clone())
     }
 
+    /// Start keeping the ids of finished jobs for [`Queue::take_finished`].
+    pub fn track_finished(&self) {
+        let mut log = self.finished_log.lock().unwrap();
+        if log.is_none() {
+            *log = Some(Vec::new());
+        }
+    }
+
+    /// Ids of jobs printed or given up since the last call.
+    pub fn take_finished(&self) -> Vec<Uuid> {
+        self.finished_log
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Put ids back that could not be reported.
+    pub fn untake_finished(&self, ids: Vec<Uuid>) {
+        if let Some(log) = self.finished_log.lock().unwrap().as_mut() {
+            log.extend(ids);
+        }
+    }
+
+    /// Jobs not yet printed or given up.
+    pub fn pending(&self) -> Vec<Job> {
+        let mut v: Vec<Job> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|j| !matches!(j.state, JobState::Done | JobState::Failed))
+            .cloned()
+            .collect();
+        v.sort_by_key(|j| (j.created_ms, j.id));
+        v
+    }
+
+    /// Take over a job another agent accepted (failover): audit it, spool
+    /// it and queue it like a new job.
+    pub fn adopt(&self, mut job: Job) -> Result<Uuid, SubmitError> {
+        if !self.printers.contains_key(&job.printer) {
+            return Err(SubmitError::UnknownPrinter(job.printer));
+        }
+        job.state = JobState::Queued;
+        job.attempts = 0;
+        self.record("job_taken_over", &job, None)?;
+        self.spool.save(&job)?;
+        let id = job.id;
+        self.enqueue(job);
+        Ok(id)
+    }
+
+    /// Drop a job that another agent has taken over and printed, unless it
+    /// is being sent right now. Returns whether it was dropped.
+    pub fn hand_over(&self, id: Uuid) -> bool {
+        let job = {
+            let mut jobs = self.jobs.lock().unwrap();
+            match jobs.get(&id) {
+                Some(j) if matches!(j.state, JobState::Queued | JobState::Retrying) => {
+                    jobs.remove(&id)
+                }
+                _ => None,
+            }
+        };
+        let Some(job) = job else {
+            return false;
+        };
+        if let Err(e) = self.record("job_handed_over", &job, None) {
+            tracing::error!(job = %id, "could not audit a handed-over job: {e}");
+        }
+        if let Err(e) = self.spool.remove(&job) {
+            tracing::error!(job = %id, "could not remove a handed-over job from the spool: {e}");
+        }
+        if let Some(slot) = self.printers.get(&job.printer) {
+            let mut st = slot.status.lock().unwrap();
+            st.queued = st.queued.saturating_sub(1);
+        }
+        true
+    }
+
     fn finish(&self, id: Uuid) {
+        if let Some(log) = self.finished_log.lock().unwrap().as_mut() {
+            log.push(id);
+        }
         let mut fin = self.finished.lock().unwrap();
         fin.push_back(id);
         while fin.len() > KEEP_FINISHED {

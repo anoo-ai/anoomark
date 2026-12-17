@@ -105,6 +105,7 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Agent: browser label review at `/preview`: draft and approved version side by side with sample data, approve or reject in the page ([how](docs/template-approvals.md#reviewing-in-the-browser)) | ✅ |
 | Agent: alerts to Slack, Teams or any webhook when a printer errors or goes offline, a job fails or the audit log breaks ([how](docs/alerts.md)) | ✅ |
 | Agent: fleet view at `/fleet` with every site's printers on one page, no central server ([how](docs/fleet.md)) | ✅ |
+| Agent: failover to a standby agent that holds a copy of every unfinished job ([how](docs/failover.md)) | 🧪 preview |
 | Agent: outbound-only mode, SNMP status | 🔜 |
 
 ## Roadmap

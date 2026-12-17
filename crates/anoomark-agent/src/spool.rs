@@ -41,6 +41,14 @@ impl Spool {
         }
     }
 
+    /// Forget a job by id.
+    pub fn remove_id(&self, id: uuid::Uuid) -> std::io::Result<()> {
+        match std::fs::remove_file(self.dir.join(format!("{id}.json"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Move a job that gave up into `failed/` for inspection.
     pub fn fail(&self, job: &Job) -> std::io::Result<()> {
         std::fs::write(
