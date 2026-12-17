@@ -17,6 +17,17 @@ auth_secret_env = "ANOOMARK_SECRET"
 # Give up on a job after this many failed attempts (0 = retry forever).
 max_attempts = 20
 
+# Or read the secret from a file (useful for a Windows service); restrict who can read it.
+# auth_secret_file = "C:/ProgramData/AnooMark/secret.txt"
+
+# Seconds between printer status checks while idle (0 = only before each job).
+status_interval_secs = 60
+
+# Serve the API over HTTPS. PEM files; paths are relative to the working directory.
+# [tls]
+# cert = "cert.pem"
+# key = "key.pem"
+
 [[printers]]
 # For D365 this is the "Label print service printer name".
 name = "DOCK-01"
@@ -25,3 +36,7 @@ name = "DOCK-01"
 # and use 'device:\\localhost\ShareName' (single quotes keep the backslashes).
 address = "127.0.0.1:9100"
 dpi = 203
+# Ask the printer for its status (ZPL ~HS) before each job and while idle.
+# Jobs wait in the spool, not in the printer, while it reports paper out,
+# head open, ribbon out or paused. Set false for devices that are not ZPL printers.
+# status_check = true

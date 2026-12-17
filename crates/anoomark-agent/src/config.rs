@@ -26,12 +26,35 @@ pub struct Config {
     /// goes in the config file.
     #[serde(default = "default_secret_env")]
     pub auth_secret_env: String,
+    /// File holding the API secret instead of an environment variable,
+    /// e.g. for a Windows service. Takes precedence over `auth_secret_env`.
+    /// Restrict who can read it.
+    #[serde(default)]
+    pub auth_secret_file: Option<PathBuf>,
     /// Give up on a job after this many failed attempts (0 = retry forever).
     #[serde(default = "default_max_attempts")]
     pub max_attempts: u32,
+    /// Seconds between printer status checks while a printer is idle
+    /// (0 = only check before each job).
+    #[serde(default = "default_status_interval")]
+    pub status_interval_secs: u64,
+    /// HTTPS for the API. Without it the API is plain HTTP; put it behind a
+    /// TLS-terminating tunnel or proxy, or keep it on loopback.
+    #[serde(default)]
+    pub tls: Option<TlsConfig>,
     /// Printers this agent drives.
     #[serde(default)]
     pub printers: Vec<PrinterConfig>,
+}
+
+/// Certificate and key for serving the API over HTTPS.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    /// PEM file with the certificate chain, leaf first.
+    pub cert: PathBuf,
+    /// PEM file with the private key (PKCS#8, PKCS#1 or SEC1).
+    pub key: PathBuf,
 }
 
 /// One printer, reachable over a raw TCP port or as a local device.
@@ -47,6 +70,12 @@ pub struct PrinterConfig {
     /// Resolution in dots per inch, used when compiling templates.
     #[serde(default = "default_dpi")]
     pub dpi: u32,
+    /// Ask a network printer for its status (ZPL `~HS`) before each job
+    /// and while idle. Jobs wait in the agent's spool, not in the printer's
+    /// memory, while the printer reports paper out, head open or paused.
+    /// Printers that do not answer are printed to as before.
+    #[serde(default = "default_true")]
+    pub status_check: bool,
 }
 
 fn default_listen() -> SocketAddr {
@@ -63,6 +92,12 @@ fn default_max_attempts() -> u32 {
 }
 fn default_dpi() -> u32 {
     203
+}
+fn default_true() -> bool {
+    true
+}
+fn default_status_interval() -> u64 {
+    60
 }
 
 impl Config {

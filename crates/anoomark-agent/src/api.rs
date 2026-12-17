@@ -132,10 +132,15 @@ async fn status_page(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         .iter()
         .map(|(c, s)| {
             format!(
-                "<tr><td>{}</td><td class=\"{}\">{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td class=\"{}\">{}{}</td><td>{}</td></tr>",
                 esc(&c.name),
                 s.state,
                 s.state,
+                if s.problems.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", s.problems.join(", "))
+                },
                 s.queued
             )
         })
@@ -148,7 +153,7 @@ async fn status_page(State(st): State<Arc<AppState>>) -> impl IntoResponse {
 body{{font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#111;background:#fff}}
 h1{{font-size:1.4rem;margin:0}} .ok{{display:inline-block;margin:.6rem 0 1.4rem;padding:.2rem .6rem;border:1px solid #111;border-radius:1rem;font-size:.9rem}}
 table{{border-collapse:collapse;width:100%}} td,th{{text-align:left;padding:.45rem .3rem;border-bottom:1px solid #ddd}}
-.online{{font-weight:600}} .offline{{text-decoration:line-through}} footer{{margin-top:2rem;font-size:.8rem;color:#555}}
+.online{{font-weight:600}} .offline{{text-decoration:line-through}} .error{{font-weight:600;color:#b00}} footer{{margin-top:2rem;font-size:.8rem;color:#555}}
 @media(prefers-color-scheme:dark){{body{{color:#eee;background:#111}} .ok{{border-color:#eee}} td,th{{border-color:#333}} footer{{color:#aaa}}}}
 </style></head><body>
 <h1>AnooMark agent</h1>
