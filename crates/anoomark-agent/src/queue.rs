@@ -17,6 +17,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::audit::{AuditError, AuditLog, Entry};
 use crate::config::PrinterConfig;
 use crate::job::{now_ms, Job, JobState};
 use crate::spool::Spool;
@@ -60,6 +61,7 @@ pub struct Queue {
     spool: Spool,
     max_attempts: u32,
     status_interval: Duration,
+    audit: Arc<AuditLog>,
 }
 
 struct PrinterSlot {
@@ -92,6 +94,9 @@ pub enum SubmitError {
     /// Could not persist the job.
     #[error("could not write job to spool: {0}")]
     Spool(#[from] std::io::Error),
+    /// Could not record the job in the audit log, so it was not accepted.
+    #[error("could not write the audit log: {0}")]
+    Audit(#[from] AuditError),
 }
 
 impl Queue {
@@ -102,6 +107,7 @@ impl Queue {
         spool: Spool,
         max_attempts: u32,
         status_interval: Duration,
+        audit: Arc<AuditLog>,
     ) -> std::io::Result<Arc<Self>> {
         let mut slots = HashMap::new();
         let mut receivers = Vec::new();
@@ -129,6 +135,7 @@ impl Queue {
             spool,
             max_attempts,
             status_interval,
+            audit,
         });
         for (name, rx) in receivers {
             tokio::spawn(worker(q.clone(), name, rx));
@@ -156,9 +163,35 @@ impl Queue {
             return Err(SubmitError::UnknownPrinter(job.printer));
         }
         self.spool.save(&job)?;
+        // No audit record, no job: a label must never print untraced.
+        if let Err(e) = self.record("job_accepted", &job, None) {
+            let _ = self.spool.remove(&job);
+            return Err(e.into());
+        }
         let id = job.id;
         self.enqueue(job);
         Ok(id)
+    }
+
+    /// The audit log.
+    pub fn audit(&self) -> &AuditLog {
+        &self.audit
+    }
+
+    /// Append an audit record about `job`.
+    fn record(&self, event: &str, job: &Job, detail: Option<String>) -> Result<(), AuditError> {
+        let entry = Entry {
+            event: event.into(),
+            actor: job.actor.clone(),
+            job: Some(job.id),
+            printer: Some(job.printer.clone()),
+            template: job.template.clone(),
+            version: job.template_version,
+            content_sha256: job.content_sha256.clone(),
+            copies: Some(job.copies),
+            detail,
+        };
+        self.audit.append(entry, now_ms()).map(|_| ())
     }
 
     fn enqueue(&self, job: Job) {
@@ -424,6 +457,9 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                         j.last_error = None;
                     });
                     if let Some(job) = job {
+                        if let Err(e) = q.record("job_printed", &job, None) {
+                            tracing::error!(job = %id, "could not write audit record for printed job: {e}");
+                        }
                         if let Err(e) = q.spool.remove(&job) {
                             tracing::error!(job = %id, "could not remove printed job from spool: {e}");
                         }
@@ -457,6 +493,9 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                     if give_up {
                         tracing::error!(job = %id, printer = %name, attempts = job.as_ref().map(|j| j.attempts), "giving up: {msg}");
                         if let Some(job) = &job {
+                            if let Err(e) = q.record("job_failed", job, Some(msg.clone())) {
+                                tracing::error!(job = %id, "could not write audit record for failed job: {e}");
+                            }
                             let _ = q.spool.fail(job);
                         }
                         let mut st = slot.status.lock().unwrap();

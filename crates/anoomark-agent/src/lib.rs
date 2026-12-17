@@ -13,6 +13,7 @@
 //! ([`anoomark_d365`]).
 
 pub mod api;
+pub mod audit;
 pub mod config;
 pub mod job;
 pub mod queue;
@@ -53,11 +54,18 @@ pub fn build(
     secret: Option<String>,
 ) -> anyhow::Result<Arc<api::AppState>> {
     let spool = spool::Spool::open(&config.spool_dir)?;
+    let audit = Arc::new(audit::AuditLog::open(&config.audit_file).map_err(|e| {
+        anyhow::anyhow!(
+            "{}: {e}; the audit log is never repaired automatically",
+            config.audit_file.display()
+        )
+    })?);
     let queue = queue::Queue::start(
         &config.printers,
         spool,
         config.max_attempts,
         std::time::Duration::from_secs(config.status_interval_secs),
+        audit,
     )?;
     let templates = match &config.templates_dir {
         Some(d) => load_templates(d)?,

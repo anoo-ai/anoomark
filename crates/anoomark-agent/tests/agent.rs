@@ -47,6 +47,7 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         status_interval_secs: 0,
         tls: None,
         auth_secret_file: None,
+        audit_file: dir.join("audit.jsonl"),
         printers: vec![PrinterConfig {
             name: "DOCK-01".into(),
             address,
@@ -159,6 +160,26 @@ async fn d365_zpl_request_prints() {
             == 0
     })
     .await;
+
+    // The audit trail has the job, accepted then printed, with the hash of
+    // the exact label bytes, and its chain verifies.
+    let (s, audit) = call(&app, "GET", "/v1/audit?after=0", "", true).await;
+    assert_eq!(s, StatusCode::OK);
+    let recs = audit["records"].as_array().unwrap();
+    let events: Vec<_> = recs.iter().map(|r| r["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["job_accepted", "job_printed"]);
+    assert_eq!(recs[1]["job"], id.as_str());
+    assert_eq!(recs[1]["printer"], "DOCK-01");
+    assert_eq!(
+        recs[1]["content_sha256"],
+        anoomark_agent::audit::sha256_hex(b"^XA^FO50,50^A0N,40,40^FDLP-0001^FS^XZ")
+    );
+    assert_eq!(recs[1]["prev"], recs[0]["hash"]);
+    let (_, v) = call(&app, "GET", "/v1/audit/verify", "", true).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["records"], 2);
+    let (s, _) = call(&app, "GET", "/v1/audit", "", false).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

@@ -20,6 +20,10 @@ max_attempts = 20
 # Or read the secret from a file (useful for a Windows service); restrict who can read it.
 # auth_secret_file = "C:/ProgramData/AnooMark/secret.txt"
 
+# Append-only, hash-chained audit log of every accepted, printed and failed job
+# (docs/audit.md). Never edit it; check it with GET /v1/audit/verify.
+audit_file = "audit.jsonl"
+
 # Seconds between printer status checks while idle (0 = only before each job).
 status_interval_secs = 60
 
