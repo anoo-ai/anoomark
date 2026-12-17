@@ -70,6 +70,66 @@ pub enum Symbology {
     Ean8,
 }
 
+/// How a text element wraps: words move to the next line at `width_mm`,
+/// over at most `max_lines` lines. Text that needs more lines than that is
+/// overprinted on the last line by the printer, so size the block for the
+/// longest value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextWrap {
+    /// Width of the block.
+    pub width_mm: f64,
+    /// Most lines the block may use (1 to 9999).
+    pub max_lines: u16,
+    /// Extra space between lines.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub line_spacing_mm: f64,
+    /// Alignment of each line inside the block.
+    #[serde(default, skip_serializing_if = "Align::is_left")]
+    pub align: Align,
+}
+
+/// Horizontal alignment of wrapped text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    /// Flush left (the default).
+    #[default]
+    Left,
+    /// Centred.
+    Center,
+    /// Flush right.
+    Right,
+    /// Justified: lines stretch to the full width.
+    Justify,
+}
+
+impl Align {
+    fn is_left(&self) -> bool {
+        *self == Align::Left
+    }
+
+    /// The ZPL `^FB` justification letter.
+    pub fn zpl(self) -> char {
+        match self {
+            Align::Left => 'L',
+            Align::Center => 'C',
+            Align::Right => 'R',
+            Align::Justify => 'J',
+        }
+    }
+
+    /// From a ZPL `^FB` justification letter (left when unknown).
+    pub fn from_zpl(c: char) -> Self {
+        match c.to_ascii_uppercase() {
+            'C' => Align::Center,
+            'R' => Align::Right,
+            'J' => Align::Justify,
+            _ => Align::Left,
+        }
+    }
+}
+
 /// A drawable label element. Positions are in millimetres from the top-left.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -88,6 +148,10 @@ pub enum Element {
         /// rotated bounding box keeps its top-left corner at (x, y).
         #[serde(default, skip_serializing_if = "is_zero")]
         rotation: u16,
+        /// Wrap the text into a block of lines (ZPL `^FB`), for addresses
+        /// and descriptions. Without it the text is one line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrap: Option<TextWrap>,
     },
     /// A rectangle outline (or a line when one side equals the thickness).
     Box {
@@ -162,6 +226,9 @@ fn default_true() -> bool {
 fn is_zero(v: &u16) -> bool {
     *v == 0
 }
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
 
 /// Largest label side, in millimetres.
 pub const MAX_LABEL_MM: f64 = 1000.0;
@@ -192,6 +259,23 @@ impl Template {
             )));
         }
         for el in &self.elements {
+            if let Element::Text { wrap: Some(w), .. } = el {
+                if !(w.width_mm > 0.0 && w.width_mm <= MAX_LABEL_MM) {
+                    return Err(crate::Error::Template(format!(
+                        "wrap width must be above 0 and at most {MAX_LABEL_MM} mm"
+                    )));
+                }
+                if !(1..=9999).contains(&w.max_lines) {
+                    return Err(crate::Error::Template(
+                        "wrap max_lines must be between 1 and 9999".into(),
+                    ));
+                }
+                if !(0.0..=MAX_LABEL_MM).contains(&w.line_spacing_mm) {
+                    return Err(crate::Error::Template(
+                        "wrap line_spacing_mm must be 0 or more".into(),
+                    ));
+                }
+            }
             if let Element::Text { rotation, .. } | Element::Barcode { rotation, .. } = el {
                 if !matches!(rotation, 0 | 90 | 180 | 270) {
                     return Err(crate::Error::Template(format!(

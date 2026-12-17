@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Templates: `wrap` on text (ZPL `^FB` field blocks) for addresses and descriptions; `anoomark import` keeps `^FB` blocks and the previewer wraps them.
+- Agent: `POST /v1/failover/takeover` (role `admin`) for a standby to take over from a stopped primary.
+
+### Changed
+- Failover: a standby no longer takes over by itself unless `takeover = "automatic"`. By default it reports a silent primary and waits for an administrator, so a network split cannot print the same labels twice. **Existing standbys that relied on automatic takeover must add `takeover = "automatic"`.**
+
+### Fixed
+- Code 128: a `>` in barcode data is sent as `><`. It was read by the printer as the start of a control code, so the barcode encoded different data.
+- Windows installer: upgrading an agent that listens on `0.0.0.0` or `[::]` no longer rolls back; the health check uses the loopback address.
 - Failover hardening after the Stage 3 review: heartbeats no longer wait behind job copies, a standby that has never heard its primary does not take over, the primary checks its token at start-up, a restarted primary does not reprint jobs its standby printed, a restarted standby remembers a takeover, a passive primary takes jobs back if its standby disappears, copies are audited on the standby (`job_replicated`) and refused for unknown printers or while active, and copy retries are bounded. Alerts: one `job_failed` per printer per minute and at most 4 webhook calls at once. Install scripts: secrets and config created private (SIDs on Windows, umask on Linux), `--prefix` must be AnooMark's own folder and only version folders are removed.
 - Install and upgrade scripts: `scripts/install/install.sh` (Linux and Raspberry Pi, hardened systemd unit) and `scripts/install/install.ps1` (Windows service). Checksums verified, config and secret created on first install, automatic rollback when an upgrade does not come back healthy, offline mode. Tested on fresh runners in CI. See [docs/install.md](docs/install.md).
 - Agent: failover pair (`[failover]`, role `primary` or `standby`). The primary copies every accepted job to the standby and sends heartbeats; the standby takes over after `takeover_after_secs` of silence and prints the copies; `/healthz` answers 503 on the passive agent for load-balancer health checks; `POST /v1/failover/release` hands printing back. New role `replicate`, audit events `job_taken_over` and `job_handed_over`. See [docs/failover.md](docs/failover.md).

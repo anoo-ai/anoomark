@@ -35,10 +35,19 @@ Positions are millimetres from the top-left corner of the label.
 
 | `type` | Keys |
 |---|---|
-| `text` | `x_mm`, `y_mm`, `height_mm`, `content`, optional `rotation` |
+| `text` | `x_mm`, `y_mm`, `height_mm`, `content`, optional `rotation`, optional `wrap` (below) |
 | `box` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, optional `thickness_mm` (default 0.3). A line is a thin box. |
 | `barcode` | `x_mm`, `y_mm`, `symbology`, `content`, optional `height_mm` (1D bar height, default 12), `module_dots` (narrow bar or module size, default 2), `human_readable` (default true), `rotation` |
 | `image` | `x_mm`, `y_mm`, `width_mm`, `png_base64` (a PNG, any colour type, at most 4 MiB and 4096 px per side), optional `threshold` (0–255, default 128: darker pixels print black). Height follows the picture's aspect ratio. |
+
+`wrap` makes a text a block of lines, for addresses and descriptions (ZPL `^FB`):
+
+```json
+{ "type": "text", "x_mm": 5, "y_mm": 20, "height_mm": 3.5, "content": "{{ship_to}}",
+  "wrap": { "width_mm": 60, "max_lines": 4, "align": "left", "line_spacing_mm": 0.5 } }
+```
+
+Words move to the next line at `width_mm`; a newline in the data starts a new line. `align` is `left` (default), `center`, `right` or `justify`. Text that needs more than `max_lines` lines is printed over the last line by the printer, so size the block for the longest value (the preview warns).
 
 `rotation` is clockwise degrees: `0`, `90`, `180` or `270`. A rotated element keeps the top-left corner of its rotated bounding box at (`x_mm`, `y_mm`), as ZPL places rotated fields.
 

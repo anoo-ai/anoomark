@@ -16,7 +16,7 @@
 
 use anoomark_zpl::{parse, Command};
 
-use crate::{Element, FieldDef, Symbology, Template};
+use crate::{Align, Element, FieldDef, Symbology, Template, TextWrap};
 
 /// The result of importing ZPL.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +54,7 @@ struct State {
     pending: Pending,
     data: Option<String>,
     field: Option<(u32, Option<String>)>,
+    block: Option<TextWrap>,
     elements: Vec<Element>,
     fields: Vec<FieldDef>,
     warnings: Vec<String>,
@@ -203,6 +204,22 @@ impl State {
                 self.field = Some((digits.parse().unwrap_or(0), prompt));
             }
             "GF" => self.graphic(cmd),
+            "FB" => {
+                let align = cmd
+                    .args()
+                    .get(3)
+                    .and_then(|v| v.chars().next())
+                    .map_or(Align::Left, Align::from_zpl);
+                self.block = Some(TextWrap {
+                    width_mm: self.mm(n(0).unwrap_or(0.0).max(1.0)),
+                    max_lines: n(1).unwrap_or(1.0).clamp(1.0, 9999.0) as u16,
+                    line_spacing_mm: self.mm(n(2).unwrap_or(0.0).max(0.0)),
+                    align,
+                });
+                if n(4).is_some_and(|i| i != 0.0) {
+                    self.warn(cmd, "hanging indent not imported");
+                }
+            }
             "GB" => {
                 let t = n(2).unwrap_or(1.0).max(1.0);
                 let (x, y) = self.origin;
@@ -433,6 +450,7 @@ impl State {
         let pending = std::mem::replace(&mut self.pending, Pending::None);
         let rotation = std::mem::replace(&mut self.orient, self.default_orient);
         let font_h = std::mem::replace(&mut self.font_h, self.default_h);
+        let block = self.block.take();
         let (x, mut y) = self.origin;
         let has_field = self.field.is_some();
         self.hex = None;
@@ -447,13 +465,23 @@ impl State {
             Pending::None => {
                 if self.baseline && rotation == 0 {
                     y -= font_h;
+                    if let Some(b) = &block {
+                        // ^FT marks the baseline of the block's last line.
+                        let step = font_h + b.line_spacing_mm * self.dpi / 25.4;
+                        y -= step * f64::from(b.max_lines - 1);
+                    }
                 }
+                let content = match &block {
+                    Some(_) => block_text(&content),
+                    None => content,
+                };
                 Element::Text {
                     x_mm,
                     y_mm: self.mm(y.max(0.0)),
                     height_mm: self.mm(font_h),
                     content,
                     rotation,
+                    wrap: block,
                 }
             }
             Pending::Code128 { h, hr, gs1 } => {
@@ -548,6 +576,27 @@ impl State {
     }
 }
 
+/// `^FB` data to template text: `\&` (line break) becomes a newline and
+/// `\\` a backslash, the inverse of what compiling a wrapped text does.
+fn block_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, it.peek()) {
+            ('\\', Some('&')) => {
+                it.next();
+                out.push('\n');
+            }
+            ('\\', Some('\\')) => {
+                it.next();
+                out.push('\\');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Drop Code 128 subset invocation codes; `><` is a literal `>`.
 fn strip_invocations(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -596,6 +645,7 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         pending: Pending::None,
         data: None,
         field: None,
+        block: None,
         elements: Vec::new(),
         fields: Vec::new(),
         warnings: Vec::new(),
@@ -648,6 +698,33 @@ mod tests {
         ] {
             assert!(z.contains(part), "{part}\n{z}");
         }
+    }
+
+    #[test]
+    fn field_blocks_import_as_wrapped_text_and_round_trip() {
+        let zpl = "^XA^FO10,10^A0N,30,30^FB400,3,4,C,0^FDShip to:\\&12 Main St a\\\\b^FS\
+                   ^FO10,200^A0N,30^FDplain^FS^XZ";
+        let imp = import_zpl(zpl, 203, "addr");
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        let t = &imp.template;
+        let Element::Text {
+            content,
+            wrap: Some(w),
+            ..
+        } = &t.elements[0]
+        else {
+            panic!("{:?}", t.elements[0]);
+        };
+        assert_eq!(content, "Ship to:\n12 Main St a\\b");
+        assert_eq!((w.max_lines, w.align), (3, Align::Center));
+        assert!((w.width_mm - 50.05).abs() < 0.01, "{}", w.width_mm);
+        assert!(matches!(&t.elements[1], Element::Text { wrap: None, .. }));
+        t.validate().unwrap();
+        let z = t.compile_zpl(&crate::Data::new(), 203).unwrap();
+        assert!(
+            z.contains("^FB400,3,4,C,0^FDShip to:\\&12 Main St a\\\\b^FS"),
+            "{z}"
+        );
     }
 
     #[test]

@@ -7,8 +7,11 @@
 //! The primary sends each accepted job to the standby, and every
 //! `heartbeat_secs` tells it which jobs have finished. If the standby,
 //! having heard the primary at least once, then hears nothing for
-//! `takeover_after_secs`, it takes over: it audits and prints the copies it
-//! holds, and starts answering `/healthz`, so a load balancer or DNS health
+//! `takeover_after_secs`, it reports the primary as silent. With
+//! `takeover = "manual"` (the default) an administrator then decides
+//! (`POST /v1/failover/takeover`); with `takeover = "automatic"` the
+//! standby takes over by itself. Taking over, it audits and prints the
+//! copies it holds, and starts answering `/healthz`, so a load balancer or DNS health
 //! check sends new requests to it. When the primary comes back it learns
 //! that the standby is active, drops the jobs the standby took over, and
 //! stays passive until an administrator releases the standby
@@ -36,6 +39,19 @@ pub enum PairRole {
     Standby,
 }
 
+/// How a standby takes over from a silent primary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Takeover {
+    /// An administrator takes over with `POST /v1/failover/takeover`. A
+    /// primary that is only cut off from the standby, not down, would
+    /// otherwise print the same labels as the standby.
+    #[default]
+    Manual,
+    /// The standby takes over by itself after `takeover_after_secs`.
+    Automatic,
+}
+
 /// `[failover]` in the configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +76,9 @@ pub struct FailoverConfig {
     /// unreachable this long.
     #[serde(default = "default_takeover")]
     pub takeover_after_secs: u64,
+    /// Standby only: take over by itself, or wait for an administrator.
+    #[serde(default)]
+    pub takeover: Takeover,
     /// Standby only: where job copies are kept.
     #[serde(default = "default_replica_dir")]
     pub replica_dir: PathBuf,
@@ -157,6 +176,8 @@ struct Inner {
     heard_primary: bool,
     /// Standby: warned that it will not take over before hearing the primary.
     warned_unheard: bool,
+    /// Standby: reported the primary as silent (manual takeover).
+    warned_silent: bool,
     /// Standby: jobs taken over in the current active period.
     taken_over: Vec<Uuid>,
     /// Primary: accepted jobs the standby has not confirmed yet.
@@ -216,6 +237,7 @@ impl Failover {
                 last_heartbeat: Instant::now(),
                 heard_primary: false,
                 warned_unheard: false,
+                warned_silent: false,
                 taken_over,
                 unacked: Vec::new(),
                 attempts: HashMap::new(),
@@ -280,6 +302,9 @@ impl Failover {
             "heard_primary": (self.cfg.role == PairRole::Standby).then_some(i.heard_primary),
             "seconds_since_heartbeat": (self.cfg.role == PairRole::Standby)
                 .then(|| i.last_heartbeat.elapsed().as_secs()),
+            "takeover": (self.cfg.role == PairRole::Standby).then_some(self.cfg.takeover),
+            "primary_silent": (self.cfg.role == PairRole::Standby)
+                .then(|| i.heard_primary && self.silent(&i)),
         })
     }
 
@@ -518,6 +543,10 @@ impl Failover {
         let mut inner = self.inner.lock().unwrap();
         inner.last_heartbeat = Instant::now();
         inner.heard_primary = true;
+        if inner.warned_silent {
+            inner.warned_silent = false;
+            tracing::info!("failover: the primary is sending heartbeats again");
+        }
         if inner.mode == Mode::Active {
             HeartbeatReply {
                 mode: "active".into(),
@@ -531,14 +560,17 @@ impl Failover {
         }
     }
 
-    /// Standby: take over if the primary, once heard, has been silent too
-    /// long. Returns the number of jobs taken over, if it took over.
+    fn silent(&self, i: &Inner) -> bool {
+        i.last_heartbeat.elapsed() >= Duration::from_secs(self.cfg.takeover_after_secs)
+    }
+
+    /// Standby: when the primary, once heard, has been silent too long,
+    /// take over (automatic) or report it (manual). Returns the number of
+    /// jobs taken over, if it took over.
     pub fn standby_round(&self, queue: &Queue) -> Option<usize> {
         {
             let mut i = self.inner.lock().unwrap();
-            let silent = i.mode == Mode::Passive
-                && i.last_heartbeat.elapsed() >= Duration::from_secs(self.cfg.takeover_after_secs);
-            if !silent {
+            if i.mode != Mode::Passive || !self.silent(&i) {
                 return None;
             }
             if !i.heard_primary {
@@ -551,8 +583,49 @@ impl Failover {
                 }
                 return None;
             }
+            if self.cfg.takeover == Takeover::Manual {
+                if !i.warned_silent {
+                    i.warned_silent = true;
+                    tracing::error!(
+                        "failover: no heartbeat from the primary for {}s. If it is down, take over with POST /v1/failover/takeover; if it is only cut off from this standby, taking over would print its labels twice.",
+                        i.last_heartbeat.elapsed().as_secs()
+                    );
+                }
+                return None;
+            }
         }
-        let replicas = self.replicas.as_ref()?;
+        Some(self.take_over_now(queue))
+    }
+
+    /// Standby: an administrator takes over. Refused while the primary is
+    /// still sending heartbeats (or was never heard), unless `force`.
+    pub fn take_over(&self, queue: &Queue, force: bool) -> Result<usize, String> {
+        if self.cfg.role != PairRole::Standby {
+            return Err("only a standby can take over".into());
+        }
+        {
+            let i = self.inner.lock().unwrap();
+            if i.mode == Mode::Active {
+                return Err("this standby has already taken over".into());
+            }
+            if !force && !(i.heard_primary && self.silent(&i)) {
+                return Err(if i.heard_primary {
+                    format!(
+                        "the primary sent a heartbeat {}s ago and may still be printing; take over with ?force=true only once it is stopped",
+                        i.last_heartbeat.elapsed().as_secs()
+                    )
+                } else {
+                    "this standby has not heard the primary since it started; take over with ?force=true only once the primary is stopped".into()
+                });
+            }
+        }
+        Ok(self.take_over_now(queue))
+    }
+
+    fn take_over_now(&self, queue: &Queue) -> usize {
+        let Some(replicas) = self.replicas.as_ref() else {
+            return 0;
+        };
         // Active first: no more copies are stored while the copies held
         // are being taken over.
         {
@@ -592,7 +665,7 @@ impl Failover {
             tracing::error!("failover: could not record the takeover on disk: {e}");
         }
         self.inner.lock().unwrap().taken_over = taken;
-        Some(n)
+        n
     }
 
     /// Standby: hand printing back to the primary. Refused while jobs are

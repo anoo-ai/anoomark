@@ -171,6 +171,7 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
         truncated: false,
         default_orient: Orient::N,
         orient: Orient::N,
+        block: None,
     };
     let mut started = false;
     for cmd in parse(zpl) {
@@ -203,6 +204,85 @@ struct State {
     truncated: bool,
     default_orient: Orient,
     orient: Orient,
+    block: Option<Block>,
+}
+
+/// A `^FB` field block: text wrapped to a width over at most `lines` lines.
+#[derive(Clone, Copy)]
+struct Block {
+    width: f64,
+    lines: usize,
+    spacing: f64,
+    align: char,
+}
+
+/// The forced lines of `^FB` data: `\&` breaks a line and `\\` is a backslash.
+fn block_lines(text: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, it.peek()) {
+            ('\\', Some('&')) => {
+                it.next();
+                out.push(String::new());
+            }
+            ('\\', Some('\\')) => {
+                it.next();
+                out.last_mut().expect("never empty").push('\\');
+            }
+            _ => out.last_mut().expect("never empty").push(c),
+        }
+    }
+    out
+}
+
+/// Split `text` into at most `max` lines no wider than `width` dots, the way
+/// a `^FB` field wraps: at spaces, breaking words that do not fit, with
+/// `\&` as a forced line break. Returns the lines and whether text was cut.
+fn wrap(text: &str, width: f64, cw: f64, max: usize) -> (Vec<String>, bool) {
+    let per_line = if width > 0.0 && cw > 0.0 {
+        ((width / cw).floor() as usize).max(1)
+    } else {
+        usize::MAX
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for para in block_lines(text) {
+        let mut cur = String::new();
+        for word in para.split(' ').filter(|w| !w.is_empty()) {
+            let mut word: Vec<char> = word.chars().collect();
+            loop {
+                let used = cur.chars().count();
+                let need = if used == 0 {
+                    word.len()
+                } else {
+                    used + 1 + word.len()
+                };
+                if need <= per_line {
+                    if used > 0 {
+                        cur.push(' ');
+                    }
+                    cur.extend(word.iter());
+                    break;
+                }
+                if used > 0 {
+                    lines.push(std::mem::take(&mut cur));
+                    continue;
+                }
+                // A word longer than a whole line: break it.
+                let rest = word.split_off(per_line.min(word.len()));
+                lines.push(word.into_iter().collect());
+                word = rest;
+                if word.is_empty() {
+                    break;
+                }
+            }
+        }
+        lines.push(cur);
+    }
+    let max = max.max(1);
+    let cut = lines.len() > max;
+    lines.truncate(max);
+    (lines, cut)
 }
 
 impl State {
@@ -311,7 +391,23 @@ impl State {
             }
             "FS" => self.finish_field(cmd),
             name if NON_VISUAL.contains(&name) => {}
-            "FB" | "TB" => self.warn(cmd, "text blocks are previewed as a single line"),
+            "FB" => {
+                let a = cmd.args();
+                self.block = Some(Block {
+                    width: n(0).unwrap_or(0.0).max(0.0),
+                    lines: n(1).unwrap_or(1.0).clamp(1.0, 9999.0) as usize,
+                    spacing: n(2).unwrap_or(0.0),
+                    align: a
+                        .get(3)
+                        .and_then(|v| v.chars().next())
+                        .unwrap_or('L')
+                        .to_ascii_uppercase(),
+                });
+                if n(4).is_some_and(|i| i != 0.0) {
+                    self.warn(cmd, "hanging indent is not previewed");
+                }
+            }
+            "TB" => self.warn(cmd, "text blocks are previewed as a single line"),
             "GF" => self.graphic_field(cmd),
             "XG" | "IM" => self.warn(cmd, "stored graphics are not previewed yet"),
             _ => self.warn(cmd, "command not supported by the previewer yet"),
@@ -388,19 +484,55 @@ impl State {
         }
         match (pending, data) {
             (_, None) => {}
-            (Pending::None, Some(text)) => {
-                if baseline {
-                    y -= self.font_h;
+            (Pending::None, Some(text)) => match self.block {
+                None => {
+                    if baseline {
+                        y -= self.font_h;
+                    }
+                    self.label.shapes.push(Shape::Text {
+                        x,
+                        y,
+                        h: self.font_h,
+                        w: self.font_w,
+                        text,
+                        rotation: 0,
+                    });
                 }
-                self.label.shapes.push(Shape::Text {
-                    x,
-                    y,
-                    h: self.font_h,
-                    w: self.font_w,
-                    text,
-                    rotation: 0,
-                });
-            }
+                Some(b) => {
+                    let cw = char_width(self.font_h, self.font_w);
+                    let (lines, cut) = wrap(&text, b.width, cw, b.lines);
+                    if cut {
+                        self.warn(
+                            cmd,
+                            format!(
+                                "text needs more than {} lines; the printer overprints the last line",
+                                b.lines
+                            ),
+                        );
+                    }
+                    let step = self.font_h + b.spacing;
+                    if baseline {
+                        // ^FT puts the baseline of the block's last line at y.
+                        y -= step * (b.lines as f64 - 1.0) + self.font_h;
+                    }
+                    for (i, line) in lines.into_iter().enumerate() {
+                        let lw = cw * line.chars().count() as f64;
+                        let dx = match b.align {
+                            'C' => ((b.width - lw) / 2.0).max(0.0),
+                            'R' => (b.width - lw).max(0.0),
+                            _ => 0.0,
+                        };
+                        self.label.shapes.push(Shape::Text {
+                            x: x + dx,
+                            y: y + step * i as f64,
+                            h: self.font_h,
+                            w: self.font_w,
+                            text: line,
+                            rotation: 0,
+                        });
+                    }
+                }
+            },
             (Pending::Code128 { h, hr, above, gs1 }, Some(field)) => {
                 if baseline {
                     y -= h;
@@ -469,6 +601,7 @@ impl State {
         }
         self.hex = None;
         self.reverse = false;
+        self.block = None;
         self.font_h = self.default_h;
         self.font_w = self.default_w;
     }
@@ -729,16 +862,72 @@ fn extent(s: &Shape) -> (f64, f64, f64, f64) {
         Shape::Rect { x, y, w, h } | Shape::Placeholder { x, y, w, h, .. } => (*x, *y, *w, *h),
         Shape::Text {
             x, y, h, w, text, ..
-        } => {
-            let cw = if *w > 0.0 { w * 0.6 } else { h * 0.55 };
-            (*x, *y, cw * text.chars().count() as f64, *h)
-        }
+        } => (*x, *y, char_width(*h, *w) * text.chars().count() as f64, *h),
+    }
+}
+
+/// Approximate advance of one character of scalable font 0.
+fn char_width(h: f64, w: f64) -> f64 {
+    if w > 0.0 {
+        w * 0.6
+    } else {
+        h * 0.55
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts(l: &Label) -> Vec<(f64, f64, String)> {
+        l.shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { x, y, text, .. } => Some((*x, *y, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn field_block_wraps_text() {
+        // Font 20 high/wide: about 12 dots a character, so 10 a line.
+        let l = render(
+            "^XA^FO10,10^A0N,20,20^FB120,3,5^FDHello brave new world^FS^XZ",
+            203,
+        );
+        assert_eq!(
+            texts(&l),
+            vec![
+                (10.0, 10.0, "Hello".into()),
+                (10.0, 35.0, "brave new".into()),
+                (10.0, 60.0, "world".into()),
+            ]
+        );
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+    }
+
+    #[test]
+    fn field_block_breaks_long_words_forced_breaks_and_overflow() {
+        let l = render("^XA^FO0,0^A0N,20,20^FB60,2^FDabcdefgh\\&x y z^FS^XZ", 203);
+        let t: Vec<String> = texts(&l).into_iter().map(|t| t.2).collect();
+        assert_eq!(t, vec!["abcde", "fgh"]);
+        assert!(l
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("more than 2 lines")));
+    }
+
+    #[test]
+    fn field_block_centers_and_resets_after_field() {
+        let l = render(
+            "^XA^FO0,0^A0N,20,20^FB120,1,0,C^FDab^FS^FO0,50^A0N,20,20^FDab cd ef gh ij kl^FS^XZ",
+            203,
+        );
+        let t = texts(&l);
+        assert_eq!(t[0], (48.0, 0.0, "ab".into()));
+        assert_eq!(t[1].2, "ab cd ef gh ij kl", "next field is not wrapped");
+    }
 
     #[test]
     fn label_size_and_box() {

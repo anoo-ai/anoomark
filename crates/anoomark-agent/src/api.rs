@@ -20,6 +20,7 @@
 //! | GET | `/v1/fleet` | this agent and its `[[fleet]]` peers |
 //! | GET | `/fleet` | fleet page for people (the page asks for a token) |
 //! | GET | `/v1/failover` | failover role and mode |
+//! | POST | `/v1/failover/takeover` | standby takes over printing from a stopped primary (role `admin`) |
 //! | POST | `/v1/failover/release` | hand printing back to the primary (standby, role `admin`) |
 //! | POST | `/v1/replica/jobs`, `/v1/replica/heartbeat` | from the primary to its standby (role `replicate`) |
 //! | GET | `/v1/templates` | templates and their approved version |
@@ -251,6 +252,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/site", get(site))
         .route("/failover", get(failover_status))
         .route("/failover/release", post(failover_release))
+        .route("/failover/takeover", post(failover_takeover))
         .route(
             "/replica/jobs",
             post(replica_job).layer(DefaultBodyLimit::max(crate::failover::MAX_REPLICA)),
@@ -708,6 +710,24 @@ async fn failover_status(
 struct ReleaseQuery {
     #[serde(default)]
     force: bool,
+}
+
+async fn failover_takeover(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+    axum::extract::Query(q): axum::extract::Query<ReleaseQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    need(&user, Role::Admin)?;
+    let f = st.failover.clone().ok_or_else(no_failover)?;
+    let queue = st.queue.clone();
+    let force = q.force;
+    let n = tokio::task::spawn_blocking(move || f.take_over(&queue, force))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    tracing::warn!(user = %user.name, force, "failover: an administrator took over; {n} job(s) taken over");
+    let f = st.failover.as_ref().ok_or_else(no_failover)?;
+    Ok(Json(f.status()))
 }
 
 async fn failover_release(

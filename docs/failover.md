@@ -20,10 +20,21 @@ takes new jobs, so no accepted label is lost.
 2. Every `heartbeat_secs` (default 2) the primary tells the standby which jobs
    have finished, and the standby deletes those copies.
 3. If the standby, having heard the primary at least once since it
-   started, then hears nothing for `takeover_after_secs` (default 30), it
-   takes over (a standby that has never heard its primary, because of a
-   wrong token or address, logs an error and does not take over): each copy gets a `job_taken_over` audit record and prints, and
-   the standby starts answering `/healthz` with 200 and accepting jobs.
+   started, then hears nothing for `takeover_after_secs` (default 30), the
+   primary is **silent**. What happens next depends on `takeover`:
+   - `"manual"` (the default): the standby logs an error and shows
+     `"primary_silent": true` in `GET /v1/failover`, but keeps standing by.
+     An administrator who has checked that the primary is really down (not
+     just cut off from the standby) calls `POST /v1/failover/takeover` on
+     the standby. It is refused while the primary is still sending
+     heartbeats, unless `?force=true`.
+   - `"automatic"`: the standby takes over by itself. Use this only where a
+     network split between the two agents cannot happen (see Limits).
+
+   A standby that has never heard its primary (wrong token or address)
+   logs an error and does not take over by itself. Taking over, each copy
+   gets a `job_taken_over` audit record and prints, and the standby starts
+   answering `/healthz` with 200 and accepting jobs.
 4. A passive agent answers `/healthz` with **503** and refuses jobs with 503.
    Point your load balancer, DNS failover or Cloudflare Tunnel health check at
    `/healthz` so requests go to whichever agent is active.
@@ -58,6 +69,7 @@ Standby (same printer names as the primary):
 [failover]
 role = "standby"
 takeover_after_secs = 30
+takeover = "manual"   # or "automatic": take over without waiting for an administrator
 replica_dir = "replica"
 
 [[users]]
@@ -79,11 +91,13 @@ standby, seconds since the last heartbeat. The fleet view shows
 - **At least once.** A job the primary was sending when it died may print
   twice: once from the primary, once from the standby's copy. Delivery was
   already at-least-once on a single agent.
-- **Split brain.** If the network between the two breaks while both are up,
-  the standby takes over while the primary keeps printing its own queue: both
-  print until the link returns, and copied jobs can print twice. Put the pair
-  on the same network segment as the printers, and keep `takeover_after_secs`
-  well above normal network hiccups.
+- **Split brain.** With `takeover = "automatic"`, if the network between the
+  two breaks while both are up, the standby takes over while the primary
+  keeps printing its own queue: both print until the link returns, and
+  copied jobs can print twice. For serial numbers and license plates that
+  must be unique, keep the default `"manual"`. If you choose automatic, put
+  the pair on the same network segment as the printers and keep
+  `takeover_after_secs` well above normal network hiccups.
 - **Not automatic failback.** Release is a deliberate, audited step.
 - Only two agents; templates and users are not copied, so configure both the
   same way (the versioned template store can be copied while both are

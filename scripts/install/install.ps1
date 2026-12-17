@@ -192,6 +192,13 @@ auth_secret_file = "secret.txt"
                 }
             }
 
+            # An agent listening on every interface is still reached locally:
+            # Windows refuses connections to 0.0.0.0 and [::].
+            if ($listen -match '^0\.0\.0\.0:(\d+)$') {
+                $listen = "127.0.0.1:$($Matches[1])"
+            } elseif ($listen -match '^\[::\]:(\d+)$') {
+                $listen = "[::1]:$($Matches[1])"
+            }
             $healthUrl = "http://$listen/healthz"
             $healthy = $false
             $sw = [System.Diagnostics.Stopwatch]::StartNew()

@@ -1161,7 +1161,7 @@ async fn standby_takes_over_when_the_primary_goes_silent() {
     cfg_s.users = vec![user("primary", &["replicate"], "t-repl")];
     cfg_s.failover = Some(
         serde_json::from_value(serde_json::json!({
-            "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3,
+            "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3, "takeover": "automatic",
             "replica_dir": dir_s.path().join("replica"),
         }))
         .unwrap(),
@@ -1303,7 +1303,7 @@ async fn a_standby_never_takes_over_a_primary_it_has_not_heard_and_remembers_a_t
         c.users = vec![user("primary", &["replicate"], "t-repl")];
         c.failover = Some(
             serde_json::from_value(serde_json::json!({
-                "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3,
+                "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3, "takeover": "automatic",
                 "replica_dir": dir.join("replica"),
             }))
             .unwrap(),
@@ -1364,6 +1364,64 @@ async fn a_standby_never_takes_over_a_primary_it_has_not_heard_and_remembers_a_t
     f2.release(&state2.queue, true).unwrap();
     assert_eq!(f2.heartbeat(&Default::default()).mode, "standby");
     assert!(!dir.path().join("replica").join("active.state").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn by_default_a_standby_waits_for_an_administrator_to_take_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let printer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let printer_addr = printer.local_addr().unwrap().to_string();
+    let printed = fake_printer(printer).await;
+    let mut cfg = config(dir.path(), printer_addr);
+    cfg.users = vec![user("primary", &["replicate"], "t-repl")];
+    cfg.failover = Some(
+        serde_json::from_value(serde_json::json!({
+            "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3,
+            "replica_dir": dir.path().join("replica"),
+        }))
+        .unwrap(),
+    );
+    let state = build(&cfg, Some(SECRET.into())).unwrap();
+    let app = api::router(state.clone());
+    let f = state.failover.clone().unwrap();
+
+    let job = r#"{"id":"3b5c8a5e-6f4e-4a0e-9f3a-1c2d3e4f5a6b","printer":"DOCK-01","payload":"^XA^FDcopy^FS^XZ","source":"api","created_ms":1,"state":"queued","attempts":0,"copies":1}"#;
+    let (s, r) = call_as(&app, "t-repl", "POST", "/v1/replica/jobs", job).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, _) = call_as(
+        &app,
+        "t-repl",
+        "POST",
+        "/v1/replica/heartbeat",
+        r#"{"done":[]}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // The primary is still heard: taking over is refused without force.
+    let (s, r) = call(&app, "POST", "/v1/failover/takeover", "", true).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("heartbeat"), "{r}");
+
+    // Silent past the limit: reported, but no takeover by itself.
+    wait_until("primary reported silent", 10, || {
+        f.status()["primary_silent"] == serde_json::json!(true)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(f.mode(), anoomark_agent::failover::Mode::Passive);
+    assert!(printed.lock().unwrap().is_empty());
+    assert_eq!(f.status()["takeover"], "manual");
+
+    // Only an administrator takes over.
+    let (s, _) = call_as(&app, "t-repl", "POST", "/v1/failover/takeover", "").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, r) = call(&app, "POST", "/v1/failover/takeover", "", true).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(f.mode(), anoomark_agent::failover::Mode::Active);
+    wait_until("copy printed", 5, || printed.lock().unwrap().len() == 1).await;
+    let (s, _) = call(&app, "POST", "/v1/failover/takeover", "", true).await;
+    assert_eq!(s, StatusCode::CONFLICT, "already active");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
