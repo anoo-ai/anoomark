@@ -23,7 +23,10 @@ impl Command {
 
     /// Parse the `i`th argument as a number, if present and valid.
     pub fn num(&self, i: usize) -> Option<f64> {
-        self.args().get(i).and_then(|s| s.parse().ok())
+        self.args()
+            .get(i)
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
     }
 }
 

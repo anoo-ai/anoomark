@@ -47,7 +47,8 @@ pub enum GfError {
     InvalidBase64,
     /// Zlib decompression failed for a `:Z64:` payload.
     InvalidZlib,
-    /// Decompressed `:Z64:` payload exceeded `total_bytes`.
+    /// No longer returned: data beyond `total_bytes` is ignored. Kept so
+    /// existing matches keep compiling.
     DecompressionLimitExceeded,
 }
 
@@ -91,8 +92,9 @@ impl std::error::Error for GfError {}
 /// - ASCII hex data contains an unrecognized character ([`GfError::InvalidCharacter`])
 ///   or a repeat count not followed by a hex digit ([`GfError::DanglingRepeatCount`]).
 /// - `:B64:` or `:Z64:` data contains invalid base64 ([`GfError::InvalidBase64`]).
-/// - `:Z64:` data contains an invalid zlib stream ([`GfError::InvalidZlib`]) or
-///   decompresses to more than `total_bytes` ([`GfError::DecompressionLimitExceeded`]).
+/// - `:Z64:` data is not a valid zlib stream ([`GfError::InvalidZlib`]).
+///   A stream longer than `total_bytes` is not an error: like extra ASCII
+///   or `:B64:` data, the excess is ignored.
 pub fn decode_graphic_field(
     total_bytes: usize,
     bytes_per_row: usize,
@@ -119,13 +121,13 @@ pub fn decode_graphic_field(
         let compressed = STANDARD
             .decode(&cleaned)
             .map_err(|_| GfError::InvalidBase64)?;
-        let raw = decompress_to_vec_zlib_with_limit(&compressed, total_bytes).map_err(|err| {
-            if err.status == TINFLStatus::HasMoreOutput {
-                GfError::DecompressionLimitExceeded
-            } else {
-                GfError::InvalidZlib
-            }
-        })?;
+        // Inflate at most total_bytes; anything beyond is ignored, as for
+        // the other encodings (and bounds memory for a zlib bomb).
+        let raw = match decompress_to_vec_zlib_with_limit(&compressed, total_bytes) {
+            Ok(raw) => raw,
+            Err(err) if err.status == TINFLStatus::HasMoreOutput => err.output,
+            Err(_) => return Err(GfError::InvalidZlib),
+        };
         let copy_len = raw.len().min(total_bytes);
         bitmap[..copy_len].copy_from_slice(&raw[..copy_len]);
     } else if let Some(rest) = trimmed.strip_prefix(":B64:") {
@@ -778,13 +780,13 @@ mod tests {
             vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x00, 0x00, 0x00]
         );
 
-        // Zip bomb: compressed zeros expanding past total_bytes must fail without exhausting memory
+        // Zip bomb: inflation stops at total_bytes (extra data is ignored).
         let bomb_raw = vec![0u8; 64 * 1024];
         let bomb_compressed = compress_to_vec_zlib(&bomb_raw, 6);
         let bomb_payload = format!(":Z64:{}:0000", STANDARD.encode(&bomb_compressed));
         assert_eq!(
-            decode_graphic_field(16, 4, &bomb_payload),
-            Err(GfError::DecompressionLimitExceeded)
+            decode_graphic_field(16, 4, &bomb_payload).unwrap().data,
+            vec![0; 16]
         );
 
         // Corrupt zlib stream

@@ -264,6 +264,75 @@ impl State {
         }
     }
 
+    /// GS1 barcode data (GS between elements) as bracketed GS1 syntax. If
+    /// it is not valid GS1, keep it as plain data and say so.
+    fn gs1_or_plain(
+        &mut self,
+        cmd: &Command,
+        raw: &str,
+        gs1: Symbology,
+        plain: Symbology,
+    ) -> (Symbology, String) {
+        match anoomark_gs1::Message::parse_unpaired(raw) {
+            Ok(m) => (gs1, m.to_bracketed()),
+            Err(e) => {
+                self.warn(
+                    cmd,
+                    &format!(
+                        "not valid GS1 data ({e}); imported as a plain barcode without FNC1 separators"
+                    ),
+                );
+                (plain, raw.replace('\u{1d}', ""))
+            }
+        }
+    }
+
+    /// Resolve `^BX` escape sequences in non-GS1 Data Matrix data, so the
+    /// template holds plain text: `<esc>dNNN` is a byte, `<esc><esc>` the
+    /// escape character. Others are kept literally, with a warning.
+    fn dm_unescape(&mut self, cmd: &Command, data: &str, esc: char) -> String {
+        let mut out = String::with_capacity(data.len());
+        let mut it = data.chars().peekable();
+        let mut kept = false;
+        while let Some(c) = it.next() {
+            if c != esc {
+                out.push(c);
+                continue;
+            }
+            match it.peek().copied() {
+                Some(e) if e == esc => {
+                    it.next();
+                    out.push(esc);
+                }
+                Some('d' | 'D') => {
+                    let mut probe = it.clone();
+                    probe.next();
+                    let digits: String = (0..3)
+                        .filter_map(|_| probe.next_if(char::is_ascii_digit))
+                        .collect();
+                    match digits.parse::<u8>() {
+                        Ok(v) if digits.len() == 3 && v.is_ascii() => {
+                            it = probe;
+                            out.push(char::from(v));
+                        }
+                        _ => {
+                            kept = true;
+                            out.push(c);
+                        }
+                    }
+                }
+                _ => {
+                    kept = true;
+                    out.push(c);
+                }
+            }
+        }
+        if kept {
+            self.warn(cmd, "Data Matrix escape sequences kept as literal text");
+        }
+        out
+    }
+
     fn decode(&self, raw: &str) -> String {
         let Some(ind) = self.hex else {
             return raw.to_string();
@@ -392,8 +461,21 @@ impl State {
                     y -= h;
                 }
                 let (symbology, content) = match content.strip_prefix(">;>8") {
-                    _ if gs1 => (Symbology::Gs1_128, content),
-                    Some(rest) => (Symbology::Gs1_128, invocations_to_brackets(rest)),
+                    _ if gs1 => {
+                        if let Err(e) = anoomark_gs1::Message::parse_unpaired(&content) {
+                            self.warn(
+                                cmd,
+                                &format!(
+                                    "GS1 data does not validate ({e}); fix it before compiling"
+                                ),
+                            );
+                        }
+                        (Symbology::Gs1_128, content)
+                    }
+                    Some(rest) => {
+                        let raw = strip_invocations(&rest.replace(">8", "\u{1d}"));
+                        self.gs1_or_plain(cmd, &raw, Symbology::Gs1_128, Symbology::Code128)
+                    }
                     None => (Symbology::Code128, strip_invocations(&content)),
                 };
                 Element::Barcode {
@@ -439,11 +521,16 @@ impl State {
             Pending::DataMatrix { mag, esc } => {
                 let lead = format!("{esc}1");
                 let (symbology, content) = match content.strip_prefix(&lead) {
-                    Some(rest) => (
-                        Symbology::Gs1DataMatrix,
-                        gs1_brackets(&rest.replace(&lead, "\u{1d}")),
-                    ),
-                    None => (Symbology::DataMatrix, content),
+                    Some(rest) => {
+                        let raw = rest.replace(&lead, "\u{1d}");
+                        self.gs1_or_plain(
+                            cmd,
+                            &raw,
+                            Symbology::Gs1DataMatrix,
+                            Symbology::DataMatrix,
+                        )
+                    }
+                    None => (Symbology::DataMatrix, self.dm_unescape(cmd, &content, esc)),
                 };
                 Element::Barcode {
                     x_mm,
@@ -486,17 +573,6 @@ fn strip_invocations(s: &str) -> String {
 
 /// GS1-128 data after the leading FNC1: `>8` separators become GS, then the
 /// element string is written in bracketed form when it parses as GS1.
-fn invocations_to_brackets(rest: &str) -> String {
-    gs1_brackets(&strip_invocations(&rest.replace(">8", "\u{1d}")))
-}
-
-fn gs1_brackets(raw: &str) -> String {
-    match anoomark_gs1::Message::parse(raw) {
-        Ok(m) => m.to_bracketed(),
-        Err(_) => raw.replace('\u{1d}', ""),
-    }
-}
-
 /// Import a ZPL label printed at `dpi` dots per inch as a template named `name`.
 ///
 /// Only the first label format (`^XA` … `^XZ`) is read. Label size comes from
@@ -678,6 +754,22 @@ mod tests {
             "{z}"
         );
         assert!(z.contains("^BUN,80,Y,N,Y^FD03600029145^FS"), "{z}");
+    }
+
+    #[test]
+    fn bad_gs1_and_data_matrix_escapes() {
+        // >;>8 with data that is not valid GS1: plain Code 128 and a warning.
+        let imp = import_zpl("^XA^FO0,0^BC^FD>;>8ABC>8DEF^FS^XZ", 203, "g");
+        assert_eq!(imp.warnings.len(), 1, "{:?}", imp.warnings);
+        assert!(matches!(&imp.template.elements[0],
+            Element::Barcode { symbology: Symbology::Code128, content, .. } if content == "ABCDEF"));
+        // Escapes in a plain Data Matrix are resolved, and survive a re-compile.
+        let zpl = "^XA^FO0,0^BXN,4,200,,,,_^FDA_d066__C^FS^XZ";
+        let imp = import_zpl(zpl, 203, "d");
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        assert_eq!(imp.template.elements[0].content(), "AB_C");
+        let z = imp.template.compile_zpl(&Data::new(), 203).unwrap();
+        assert!(z.contains("^BXN,4,200,,,,|^FH_^FDAB_5FC^FS"), "{z}");
     }
 
     #[test]

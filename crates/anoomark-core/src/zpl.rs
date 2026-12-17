@@ -198,9 +198,25 @@ impl Template {
                             field_data(&mut z, "QA,", &value);
                         }
                         Symbology::DataMatrix => {
-                            // Quality 200 = ECC 200.
-                            let _ = write!(z, "^BX{o},{m},200");
-                            field_data(&mut z, "", &value);
+                            // Quality 200 = ECC 200. Name an escape character
+                            // that does not occur in the data, so no part of
+                            // it is read as an escape sequence (the default,
+                            // `~`, could be).
+                            let esc = ['|', '`', '#', '@', '%', '&', '*', '+']
+                                .into_iter()
+                                .find(|c| !value.contains(*c));
+                            match esc {
+                                Some(e) => {
+                                    let _ = write!(z, "^BX{o},{m},200,,,,{e}");
+                                    field_data(&mut z, "", &value);
+                                }
+                                None => {
+                                    // Every candidate occurs: double the
+                                    // escape character to keep it literal.
+                                    let _ = write!(z, "^BX{o},{m},200,,,,|");
+                                    field_data(&mut z, "", &value.replace('|', "||"));
+                                }
+                            }
                         }
                     }
                 }

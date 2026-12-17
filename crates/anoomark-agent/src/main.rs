@@ -105,6 +105,12 @@ pub async fn serve(
     let state = build(&config, secret)?;
     let app = api::router(state.clone());
     let Some(tls) = &config.tls else {
+        if !config.listen.ip().is_loopback() {
+            tracing::warn!(
+                "serving plain HTTP on {}: the API secret crosses the network unencrypted; add [tls] or put a TLS tunnel or proxy in front",
+                config.listen
+            );
+        }
         tracing::info!(
             printers = config.printers.len(),
             templates = state.templates.len(),
