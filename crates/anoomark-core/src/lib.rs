@@ -30,10 +30,12 @@
 
 mod bind;
 mod image;
+mod import;
 mod model;
 mod zpl;
 
 pub use bind::{bind, Data};
+pub use import::{import_zpl, Import};
 pub use model::{Element, FieldDef, Symbology, Template};
 
 /// Errors raised while validating data or compiling a template.

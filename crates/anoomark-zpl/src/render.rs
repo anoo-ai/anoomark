@@ -304,7 +304,12 @@ impl State {
         while let Some((i, c)) = it.next() {
             if c == ind {
                 if let Some(h) = raw.get(i + 1..i + 3) {
-                    if let Ok(b) = u8::from_str_radix(h, 16) {
+                    if let Some(b) = h
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit())
+                        .then(|| u8::from_str_radix(h, 16).ok())
+                        .flatten()
+                    {
                         bytes.push(b);
                         it.next();
                         it.next();
