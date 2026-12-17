@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 ANOO Intelligence, LLC
 
-use crate::{code128, parse, Command};
+use crate::{code128, gf, parse, Command};
 
 /// A primitive in printer dots, origin top-left.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +29,9 @@ pub enum Shape {
         w: f64,
         /// Text to draw.
         text: String,
+        /// Clockwise rotation in degrees (0, 90, 180 or 270). For rotated
+        /// text, (x, y) is where the unrotated top-left corner ends up.
+        rotation: u16,
     },
     /// Something we recognise but cannot draw faithfully yet.
     Placeholder {
@@ -76,7 +79,37 @@ enum Pending {
     None,
     Code128 { h: f64, hr: bool, above: bool },
     Qr { mag: f64 },
-    DataMatrix { mag: f64 },
+    DataMatrix { mag: f64, esc: char },
+}
+
+/// Field orientation: N (normal), R (90° clockwise), I (180°), B (270°).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Orient {
+    N,
+    R,
+    I,
+    B,
+}
+
+impl Orient {
+    fn parse(c: Option<char>) -> Option<Self> {
+        match c.map(|c| c.to_ascii_uppercase()) {
+            Some('N') => Some(Self::N),
+            Some('R') => Some(Self::R),
+            Some('I') => Some(Self::I),
+            Some('B') => Some(Self::B),
+            _ => None,
+        }
+    }
+
+    fn degrees(self) -> u16 {
+        match self {
+            Self::N => 0,
+            Self::R => 90,
+            Self::I => 180,
+            Self::B => 270,
+        }
+    }
 }
 
 /// Commands that affect printing (speed, darkness, media) but not layout.
@@ -113,6 +146,8 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
         reverse: false,
         pending: Pending::None,
         data: None,
+        default_orient: Orient::N,
+        orient: Orient::N,
     };
     let mut started = false;
     for cmd in parse(zpl) {
@@ -142,6 +177,8 @@ struct State {
     reverse: bool,
     pending: Pending,
     data: Option<String>,
+    default_orient: Orient,
+    orient: Orient,
 }
 
 impl State {
@@ -182,10 +219,8 @@ impl State {
                 // ^A<font><orientation>,h,w
                 self.font_h = n(1).unwrap_or(self.default_h);
                 self.font_w = n(2).unwrap_or(0.0);
-                let orient = cmd.params.chars().nth(1).unwrap_or('N');
-                if !matches!(orient, 'N' | ',') {
-                    self.warn(cmd, "rotated text is not rendered in previews yet");
-                }
+                self.orient =
+                    Orient::parse(cmd.params.chars().nth(1)).unwrap_or(self.default_orient);
             }
             "BY" => {
                 self.module = n(0).unwrap_or(self.module).clamp(1.0, 10.0);
@@ -194,9 +229,7 @@ impl State {
             }
             "BC" => {
                 let a = cmd.args();
-                if a.first().is_some_and(|o| !o.is_empty() && *o != "N") {
-                    self.warn(cmd, "rotated barcodes are drawn unrotated in previews");
-                }
+                self.set_orient(a.first());
                 self.pending = Pending::Code128 {
                     h: n(1).unwrap_or(self.bar_h),
                     hr: a.get(2).is_none_or(|v| *v != "N"),
@@ -212,8 +245,20 @@ impl State {
                 }
             }
             "BX" => {
+                let a = cmd.args();
+                self.set_orient(a.first());
+                if a.get(2).is_some_and(|q| !q.is_empty() && *q != "200") {
+                    self.warn(cmd, "only Data Matrix ECC 200 is previewed");
+                }
                 self.pending = Pending::DataMatrix {
-                    mag: n(1).unwrap_or(self.module),
+                    mag: n(1).unwrap_or(self.module).max(1.0),
+                    esc: a.get(6).and_then(|e| e.chars().next()).unwrap_or('~'),
+                }
+            }
+            "FW" => {
+                if let Some(o) = Orient::parse(cmd.params.chars().next()) {
+                    self.default_orient = o;
+                    self.orient = o;
                 }
             }
             "FH" => self.hex = Some(cmd.params.chars().next().unwrap_or('_')),
@@ -231,9 +276,8 @@ impl State {
             "FS" => self.finish_field(cmd),
             name if NON_VISUAL.contains(&name) => {}
             "FB" | "TB" => self.warn(cmd, "text blocks are previewed as a single line"),
-            "GF" | "XG" | "IM" => {
-                self.warn(cmd, "stored and downloaded graphics are not previewed yet")
-            }
+            "GF" => self.graphic_field(cmd),
+            "XG" | "IM" => self.warn(cmd, "stored graphics are not previewed yet"),
             _ => self.warn(cmd, "command not supported by the previewer yet"),
         }
     }
@@ -280,14 +324,21 @@ impl State {
     fn finish_field(&mut self, cmd: &Command) {
         let data = self.data.take();
         let pending = std::mem::replace(&mut self.pending, Pending::None);
+        let start = self.label.shapes.len();
+        let orient = std::mem::replace(&mut self.orient, self.default_orient);
+        // Draw unrotated, then turn the field's shapes about its origin.
         let (x, mut y) = self.origin;
+        let baseline = self.baseline && orient == Orient::N;
+        if self.baseline && orient != Orient::N && data.is_some() {
+            self.warn(cmd, "rotated ^FT fields are positioned approximately");
+        }
         if self.reverse {
             self.warn(cmd, "field reverse (^FR) is not previewed");
         }
         match (pending, data) {
             (_, None) => {}
             (Pending::None, Some(text)) => {
-                if self.baseline {
+                if baseline {
                     y -= self.font_h;
                 }
                 self.label.shapes.push(Shape::Text {
@@ -296,10 +347,11 @@ impl State {
                     h: self.font_h,
                     w: self.font_w,
                     text,
+                    rotation: 0,
                 });
             }
             (Pending::Code128 { h, hr, above }, Some(text)) => {
-                if self.baseline {
+                if baseline {
                     y -= h;
                 }
                 match code128::encode(&text) {
@@ -323,6 +375,7 @@ impl State {
                                 h: th,
                                 w: 0.0,
                                 text,
+                                rotation: 0,
                             });
                         }
                     }
@@ -330,25 +383,100 @@ impl State {
                 }
             }
             (Pending::Qr { mag }, Some(text)) => self.qr(cmd, x, y, mag.clamp(1.0, 10.0), &text),
-            (Pending::DataMatrix { mag }, Some(text)) => {
-                let side = mag * 18.0;
-                self.label.shapes.push(Shape::Placeholder {
-                    x,
-                    y,
-                    w: side,
-                    h: side,
-                    label: format!("DataMatrix: {text}"),
-                });
-                self.warn(
-                    cmd,
-                    "Data Matrix is shown as a placeholder (renderer on the roadmap)",
-                );
+            (Pending::DataMatrix { mag, esc }, Some(text)) => {
+                self.data_matrix(cmd, x, y, mag.clamp(1.0, 40.0), esc, &text)
             }
+        }
+        if orient != Orient::N {
+            rotate_shapes(&mut self.label.shapes[start..], self.origin, orient);
         }
         self.hex = None;
         self.reverse = false;
         self.font_h = self.default_h;
         self.font_w = self.default_w;
+    }
+
+    fn set_orient(&mut self, arg: Option<&&str>) {
+        self.orient =
+            Orient::parse(arg.and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+    }
+
+    /// Draw a 1-bit bitmap at (x, y), one rectangle per horizontal run.
+    fn bitmap(
+        &mut self,
+        x: f64,
+        y: f64,
+        module: f64,
+        width: usize,
+        rows: usize,
+        dark: impl Fn(usize, usize) -> bool,
+    ) {
+        for r in 0..rows {
+            let mut c = 0;
+            while c < width {
+                if !dark(c, r) {
+                    c += 1;
+                    continue;
+                }
+                let run = (c..width).take_while(|&i| dark(i, r)).count();
+                self.rect(
+                    x + c as f64 * module,
+                    y + r as f64 * module,
+                    run as f64 * module,
+                    module,
+                );
+                c += run;
+            }
+        }
+    }
+
+    /// ^GFa,b,c,d,data — a graphic (logo) stored inline in the label.
+    fn graphic_field(&mut self, cmd: &Command) {
+        let mut parts = cmd.params.splitn(5, ',');
+        let format = parts.next().unwrap_or("A").trim();
+        let _binary_bytes = parts.next();
+        let total: Option<usize> = parts.next().and_then(|v| v.trim().parse().ok());
+        let per_row: Option<usize> = parts.next().and_then(|v| v.trim().parse().ok());
+        let data = parts.next().unwrap_or("");
+        if !(format.is_empty() || format.eq_ignore_ascii_case("A")) {
+            self.warn(cmd, "only ASCII (format A) graphic fields are previewed");
+            return;
+        }
+        let (Some(total), Some(per_row)) = (total, per_row) else {
+            self.warn(cmd, "graphic field is missing its byte counts");
+            return;
+        };
+        match gf::decode_graphic_field(total, per_row, data) {
+            Ok(bm) => {
+                let (x, y) = self.origin;
+                let width = bm.bytes_per_row * 8;
+                self.bitmap(x, y, 1.0, width, bm.rows, |c, r| {
+                    bm.data[r * bm.bytes_per_row + c / 8] & (0x80 >> (c % 8)) != 0
+                });
+            }
+            Err(e) => self.warn(cmd, format!("cannot decode graphic field: {e}")),
+        }
+    }
+
+    fn data_matrix(&mut self, cmd: &Command, x: f64, y: f64, mag: f64, esc: char, field: &str) {
+        use datamatrix::{DataMatrixBuilder, SymbolList};
+        let (gs1, bytes, problems) = dm_escapes(field, esc);
+        for p in problems {
+            self.warn(cmd, p);
+        }
+        let built = DataMatrixBuilder::new()
+            .with_symbol_list(SymbolList::default().enforce_square())
+            .with_fnc1_start(gs1)
+            .encode(&bytes);
+        match built {
+            Ok(dm) => {
+                let bm = dm.bitmap();
+                let width = bm.width();
+                let bits = bm.bits();
+                self.bitmap(x, y, mag, width, bm.height(), |c, r| bits[r * width + c]);
+            }
+            Err(e) => self.warn(cmd, format!("cannot encode Data Matrix data: {e:?}")),
+        }
     }
 
     fn qr(&mut self, cmd: &Command, x: f64, y: f64, mag: f64, field: &str) {
@@ -375,6 +503,97 @@ impl State {
                 }
             }
             Err(e) => self.warn(cmd, format!("cannot encode QR data: {e}")),
+        }
+    }
+}
+
+/// Interpret ^BX quality-200 escape sequences: `<esc>1` is FNC1 (GS1
+/// mode when it leads the data, a GS separator elsewhere), `<esc>dNNN` a
+/// byte in decimal, `<esc><esc>` a literal escape character.
+fn dm_escapes(field: &str, esc: char) -> (bool, Vec<u8>, Vec<String>) {
+    let mut out = Vec::with_capacity(field.len());
+    let mut problems = Vec::new();
+    let mut gs1 = false;
+    let mut it = field.chars().peekable();
+    let mut buf = [0; 4];
+    while let Some(c) = it.next() {
+        if c != esc {
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match it.next() {
+            Some('1') if out.is_empty() && !gs1 => gs1 = true,
+            Some('1') => out.push(0x1D),
+            Some(e) if e == esc => out.extend_from_slice(e.encode_utf8(&mut buf).as_bytes()),
+            Some('d') | Some('D') => {
+                let digits: String = (0..3)
+                    .filter_map(|_| it.next_if(char::is_ascii_digit))
+                    .collect();
+                match digits.parse::<u16>() {
+                    Ok(v) if digits.len() == 3 && v <= 255 => out.push(v as u8),
+                    _ => problems.push(format!("bad Data Matrix escape {esc}d{digits}")),
+                }
+            }
+            other => problems.push(format!(
+                "Data Matrix escape {esc}{} is not previewed",
+                other.map(String::from).unwrap_or_default()
+            )),
+        }
+    }
+    (gs1, out, problems)
+}
+
+/// Rotate shapes drawn unrotated at `origin` so the field's bounding box
+/// keeps its top-left corner at `origin`, as ZPL places rotated fields.
+fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient) {
+    let (ox, oy) = origin;
+    // Bounding box of the unrotated field, relative to the origin.
+    let (mut bw, mut bh) = (0.0f64, 0.0f64);
+    for s in shapes.iter() {
+        let (x, y, w, h) = extent(s);
+        bw = bw.max(x + w - ox);
+        bh = bh.max(y + h - oy);
+    }
+    let map = |x: f64, y: f64, w: f64, h: f64| -> (f64, f64, f64, f64) {
+        let (lx, ly) = (x - ox, y - oy);
+        let (nx, ny, nw, nh) = match o {
+            Orient::N => (lx, ly, w, h),
+            Orient::R => (bh - ly - h, lx, h, w),
+            Orient::I => (bw - lx - w, bh - ly - h, w, h),
+            Orient::B => (ly, bw - lx - w, h, w),
+        };
+        (nx + ox, ny + oy, nw, nh)
+    };
+    for s in shapes.iter_mut() {
+        match s {
+            Shape::Rect { x, y, w, h } | Shape::Placeholder { x, y, w, h, .. } => {
+                (*x, *y, *w, *h) = map(*x, *y, *w, *h);
+            }
+            Shape::Text { x, y, rotation, .. } => {
+                // The unrotated top-left corner, carried through the turn.
+                let (lx, ly) = (*x - ox, *y - oy);
+                let (ax, ay) = match o {
+                    Orient::N => (lx, ly),
+                    Orient::R => (bh - ly, lx),
+                    Orient::I => (bw - lx, bh - ly),
+                    Orient::B => (ly, bw - lx),
+                };
+                (*x, *y) = (ax + ox, ay + oy);
+                *rotation = o.degrees();
+            }
+        }
+    }
+}
+
+/// Approximate unrotated extent (x, y, w, h) of a shape.
+fn extent(s: &Shape) -> (f64, f64, f64, f64) {
+    match s {
+        Shape::Rect { x, y, w, h } | Shape::Placeholder { x, y, w, h, .. } => (*x, *y, *w, *h),
+        Shape::Text {
+            x, y, h, w, text, ..
+        } => {
+            let cw = if *w > 0.0 { w * 0.6 } else { h * 0.55 };
+            (*x, *y, cw * text.chars().count() as f64, *h)
         }
     }
 }
@@ -431,5 +650,113 @@ mod tests {
         let l = render("^XA^ZZ1^XZ", 203);
         assert_eq!(l.warnings.len(), 1);
         assert_eq!(l.warnings[0].command, "^ZZ");
+    }
+
+    fn rects(l: &Label) -> Vec<(f64, f64, f64, f64)> {
+        l.shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w, h } => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Re-read a rendered square symbol as a pixel grid.
+    fn grid(l: &Label, x0: f64, y0: f64, module: f64, n: usize) -> Vec<bool> {
+        let mut px = vec![false; n * n];
+        for (x, y, w, h) in rects(l) {
+            for r in 0..n {
+                for c in 0..n {
+                    let (cx, cy) = (
+                        x0 + (c as f64 + 0.5) * module,
+                        y0 + (r as f64 + 0.5) * module,
+                    );
+                    if cx > x && cx < x + w && cy > y && cy < y + h {
+                        px[r * n + c] = true;
+                    }
+                }
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn data_matrix_round_trips() {
+        let l = render("^XA^FO10,20^BXN,4,200^FDSN 0001234^FS^XZ", 203);
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        // "SN 0001234" fits a 14x14 symbol.
+        let px = grid(&l, 10.0, 20.0, 4.0, 14);
+        let got = datamatrix::DataMatrix::decode(&px, 14).unwrap();
+        assert_eq!(got, b"SN 0001234");
+    }
+
+    #[test]
+    fn gs1_data_matrix_uses_fnc1() {
+        let l = render(
+            "^XA^FO0,0^BXN,2,200,,,,_^FD_10109506000134352_1715123110ABC_121XYZ^FS^XZ",
+            203,
+        );
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        assert_eq!(
+            dm_escapes("_10109506000134352_110AB", '_'),
+            (true, b"010950600013435210AB".to_vec(), vec![])
+        );
+        assert_eq!(dm_escapes("a__b_d065", '_').1, b"a_bA".to_vec());
+        assert_eq!(dm_escapes("a_q", '_').2.len(), 1);
+    }
+
+    #[test]
+    fn graphic_field_draws_runs() {
+        // 2 rows of 1 byte: 11110000, 00000011.
+        let l = render("^XA^FO5,5^GFA,2,2,1,F003^FS^XZ", 203);
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        assert_eq!(rects(&l), vec![(5.0, 5.0, 4.0, 1.0), (11.0, 6.0, 2.0, 1.0)]);
+        let bad = render("^XA^FO0,0^GFB,2,2,1,xx^FS^XZ", 203);
+        assert_eq!(bad.warnings.len(), 1);
+    }
+
+    #[test]
+    fn rotation_keeps_box_at_origin() {
+        // A 1-byte-wide, 2-row graphic has no orientation; use Code 128.
+        let n = render("^XA^BY2^FO100,50^BCN,40,N^FD12^FS^XZ", 203);
+        let r = render("^XA^BY2^FO100,50^BCR,40,N^FD12^FS^XZ", 203);
+        let i = render("^XA^BY2^FO100,50^BCI,40,N^FD12^FS^XZ", 203);
+        let b = render("^XA^BY2^FO100,50^BCB,40,N^FD12^FS^XZ", 203);
+        let bbox = |l: &Label| {
+            rects(l)
+                .iter()
+                .fold((f64::MAX, f64::MAX, 0f64, 0f64), |a, &(x, y, w, h)| {
+                    (a.0.min(x), a.1.min(y), a.2.max(x + w), a.3.max(y + h))
+                })
+        };
+        let (nx0, ny0, nx1, ny1) = bbox(&n);
+        let (w, h) = (nx1 - nx0, ny1 - ny0);
+        assert_eq!((nx0, ny0, h), (100.0, 50.0, 40.0));
+        for l in [&r, &b] {
+            assert_eq!(bbox(l), (100.0, 50.0, 100.0 + h, 50.0 + w));
+            assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        }
+        assert_eq!(bbox(&i), (100.0, 50.0, 100.0 + w, 50.0 + h));
+        // 180° mirrors the bars: the first bar of N ends at the right edge of I.
+        let first_n = rects(&n)[0];
+        let first_i = rects(&i)[0];
+        assert_eq!(first_n.0, nx0);
+        assert_eq!(first_i.0 + first_i.2, nx1);
+    }
+
+    #[test]
+    fn rotated_text_and_field_default() {
+        let l = render(
+            "^XA^FWR^FO10,10^A0,20,20^FDAB^FS^FO0,0^A0N,20,20^FDC^FS^XZ",
+            203,
+        );
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        match &l.shapes[0] {
+            Shape::Text { x, y, rotation, .. } => assert_eq!((*x, *y, *rotation), (30.0, 10.0, 90)),
+            s => panic!("{s:?}"),
+        }
+        assert!(matches!(&l.shapes[1], Shape::Text { rotation: 0, .. }));
+        assert!(l.to_svg().contains("rotate(90)"));
     }
 }

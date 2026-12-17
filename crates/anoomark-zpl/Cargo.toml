@@ -13,6 +13,9 @@ keywords = ["zpl", "label", "barcode", "printer", "svg"]
 categories = ["encoding", "rendering", "parser-implementations"]
 
 [dependencies]
+base64.workspace = true
+datamatrix = "0.3.3"
+miniz_oxide = "0.8"
 qrcode.workspace = true
 
 [lints]

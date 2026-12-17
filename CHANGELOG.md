@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Preview: Data Matrix ECC 200 (`^BX`, including GS1 Data Matrix with FNC1 escapes), logos and other inline graphics (`^GF` ASCII hex with ZPL compression, `:B64:` and `:Z64:`), and rotated text and barcodes (`R`, `I`, `B` orientations and `^FW`). Data Matrix uses the `datamatrix` crate (MIT OR Apache-2.0). `Shape::Text` gains a `rotation` field.
 - Agent: USB and shared printers. A printer `address` of `device:/dev/usb/lp0` (Linux) or `device:\\localhost\ShareName` (Windows) writes raw ZPL to the device instead of TCP port 9100.
 - `anoomark-gs1` (MIT OR Apache-2.0): GS1 Application Identifiers from GS1's Syntax Dictionary, element strings, barcode data and GS1 Digital Link URIs, with conformance tests against the GS1 Digital Link standard's examples. CLI: `anoomark gs1`.
 - Edge benchmark ([docs/benchmarks/edge-benchmark.md](docs/benchmarks/edge-benchmark.md), `scripts/edge-bench.sh`): cold start, throughput, CPU per label and memory of the release binaries on Arm, compared with published Windows label-server requirements.
