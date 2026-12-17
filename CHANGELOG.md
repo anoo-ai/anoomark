@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- `anoomark import`: turn ZPL that an existing system prints (BarTender, NiceLabel, Loftware, D365 or hand-written), or a `^DF` stored format with `^FN` fields, into a template. Logos become PNG images, GS1 barcodes become `gs1_128`/`gs1_data_matrix`, and anything not imported is reported. See [docs/import.md](docs/import.md). New `zpl_import` fuzz target.
 - Templates: `gs1_128` and `gs1_data_matrix` symbologies (bracketed GS1 element strings, checked with `anoomark-gs1` at compile time), `rotation` on text and barcodes, and an `image` element for logos (PNG, scaled and thresholded to a `^GF` graphic with ZPL compression). New [docs/templates.md](docs/templates.md).
 - Preview: Code 128 mode D (GS1-128 with bracketed data) and ZPL invocation codes (`>8` FNC1, subset codes, `><`).
 - `anoomark-zpl`: `code128::Input` with FNC1, `encode_input`, `from_gs1_parens`, `from_zpl_invocations`; `gf::encode_ascii_compressed` and `gf::gf_command`.
