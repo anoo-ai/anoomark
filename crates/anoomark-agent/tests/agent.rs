@@ -44,10 +44,14 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         templates_dir: Some(templates.into()),
         auth_secret_env: "UNUSED".into(),
         max_attempts: 0,
+        status_interval_secs: 0,
+        tls: None,
+        auth_secret_file: None,
         printers: vec![PrinterConfig {
             name: "DOCK-01".into(),
             address,
             dpi: 203,
+            status_check: false,
         }],
     }
 }
@@ -310,4 +314,128 @@ async fn oversized_copies_rejected() {
     let body = format!(r#"{{"printer":"DOCK-01","zpl":"{zpl}","copies":1000}}"#);
     let (s, _) = call(&app, "POST", "/v1/jobs", &body, true).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// A fake Zebra printer: answers `~HS` with "paper out" until `fixed` is
+/// set, then "ready", and records every label it receives.
+async fn fake_zebra(
+    listener: TcpListener,
+    fixed: Arc<std::sync::atomic::AtomicBool>,
+) -> Arc<Mutex<Vec<String>>> {
+    use tokio::io::AsyncWriteExt;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 3];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            if &buf[..n] == b"~HS" {
+                let paper_out = if fixed.load(std::sync::atomic::Ordering::SeqCst) {
+                    0
+                } else {
+                    1
+                };
+                let reply = format!(
+                    "\x02030,{paper_out},0,1245,000,0,0,0,000,0,0,0\x03\r\n\
+                     \x02001,0,0,0,0,2,6,0,00000000,1,000\x03\r\n\x021234,0\x03\r\n"
+                );
+                let _ = s.write_all(reply.as_bytes()).await;
+                continue;
+            }
+            buf.truncate(n);
+            let _ = s.read_to_end(&mut buf).await;
+            g.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf).into_owned());
+        }
+    });
+    got
+}
+
+#[tokio::test]
+async fn jobs_wait_in_the_spool_while_the_printer_reports_paper_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let fixed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let got = fake_zebra(listener, fixed.clone()).await;
+    let mut cfg = config(dir.path(), addr);
+    cfg.printers[0].status_check = true;
+    cfg.max_attempts = 1; // holds must not count as attempts
+    let app = api::router(build(&cfg, Some(SECRET.into())).unwrap());
+
+    let (s, r) = call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FDhold^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let id = r["id"].as_str().unwrap().to_string();
+    let mut held = false;
+    for _ in 0..200 {
+        let (_, j) = call(&app, "GET", &format!("/v1/jobs/{id}"), "", true).await;
+        if j["state"] == "retrying" {
+            assert_eq!(j["attempts"], 0);
+            held = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(held, "job was not held");
+    let (_, p) = call(&app, "GET", "/v1/printers", "", true).await;
+    assert_eq!(p["printers"][0]["status"]["state"], "error");
+    assert_eq!(p["printers"][0]["status"]["problems"][0], "paper out");
+    assert!(
+        got.lock().unwrap().is_empty(),
+        "nothing may reach a printer that is out of paper"
+    );
+
+    // Paper loaded: the held job prints, and only once.
+    fixed.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..400 {
+        if !got.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(*got.lock().unwrap(), vec!["^XA^FDhold^FS^XZ"]);
+    let (_, j) = call(&app, "GET", &format!("/v1/jobs/{id}"), "", true).await;
+    assert_eq!(j["state"], "done");
+    let (_, p) = call(&app, "GET", "/v1/printers", "", true).await;
+    assert_eq!(p["printers"][0]["status"]["state"], "online");
+    assert!(p["printers"][0]["status"]["problems"].is_null());
+}
+
+#[tokio::test]
+async fn printers_without_host_status_still_print() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let got = fake_printer(listener).await; // never answers ~HS
+    let mut cfg = config(dir.path(), addr);
+    cfg.printers[0].status_check = true;
+    let app = api::router(build(&cfg, Some(SECRET.into())).unwrap());
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FDx^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    for _ in 0..400 {
+        if got.lock().unwrap().iter().any(|l| l.contains("^XA")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let got = got.lock().unwrap().clone();
+    assert_eq!(got, vec!["~HS", "^XA^FDx^FS^XZ"]);
 }

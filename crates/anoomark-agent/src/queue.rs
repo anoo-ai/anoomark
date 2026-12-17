@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anoomark_zpl::status::{is_complete, parse_host_status, HostStatus};
 use serde::Serialize;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -22,14 +23,21 @@ use crate::spool::Spool;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a printer gets to answer `~HS`. Printers that never answer
+/// (some emulators, non-Zebra devices) are printed to without a check.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Finished jobs kept in memory for status queries.
 const KEEP_FINISHED: usize = 1000;
 
 /// Health of a printer as seen by the agent.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PrinterStatus {
-    /// `unknown` until the first attempt, then `online` or `offline`.
+    /// `unknown` until the first attempt, then `online`, `offline`
+    /// (unreachable) or `error` (reachable, but reports a problem).
     pub state: &'static str,
+    /// Problems the printer reports, e.g. "paper out", "head open".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<&'static str>,
     /// Jobs waiting or retrying.
     pub queued: usize,
     /// Last successful delivery (ms since epoch).
@@ -51,6 +59,7 @@ pub struct Queue {
     printers: HashMap<String, PrinterSlot>,
     spool: Spool,
     max_attempts: u32,
+    status_interval: Duration,
 }
 
 struct PrinterSlot {
@@ -77,6 +86,7 @@ impl Queue {
         printers: &[PrinterConfig],
         spool: Spool,
         max_attempts: u32,
+        status_interval: Duration,
     ) -> std::io::Result<Arc<Self>> {
         let mut slots = HashMap::new();
         let mut receivers = Vec::new();
@@ -102,6 +112,7 @@ impl Queue {
             printers: slots,
             spool,
             max_attempts,
+            status_interval,
         });
         for (name, rx) in receivers {
             tokio::spawn(worker(q.clone(), name, rx));
@@ -218,15 +229,136 @@ pub fn write_device(path: &std::path::Path, payload: &[u8]) -> std::io::Result<(
     f.flush()
 }
 
+/// Ask a network printer for its host status. `Ok(None)`: it accepted the
+/// connection but did not answer in time (no `~HS` support).
+pub async fn query_status(address: &str) -> std::io::Result<Option<HostStatus>> {
+    let mut s = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
+    s.write_all(b"~HS").await?;
+    s.flush().await?;
+    let mut buf = Vec::with_capacity(128);
+    let read = tokio::time::timeout(STATUS_TIMEOUT, async {
+        let mut chunk = [0u8; 256];
+        while !is_complete(&buf) && buf.len() < 4096 {
+            let n = s.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        Ok::<_, std::io::Error>(())
+    })
+    .await;
+    let _ = s.shutdown().await;
+    match read {
+        Err(_) if buf.is_empty() => Ok(None),
+        Ok(Ok(())) | Err(_) => match parse_host_status(&buf) {
+            Ok(st) => Ok(Some(st)),
+            Err(_) if buf.is_empty() => Ok(None),
+            Err(e) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("bad ~HS reply: {e}"),
+            )),
+        },
+        Ok(Err(e)) => Err(e),
+    }
+}
+
+/// Outcome of a pre-print status check.
+enum Check {
+    /// Print now (ready, or the printer does not report status).
+    Go,
+    /// Reachable but not ready; hold the job in the spool.
+    Hold(Vec<&'static str>),
+    /// Unreachable.
+    Down(String),
+}
+
+async fn check(slot: &PrinterSlot) -> Check {
+    let address = &slot.config.address;
+    if !slot.config.status_check || address.starts_with(DEVICE_PREFIX) {
+        return Check::Go;
+    }
+    let result = query_status(address).await;
+    let mut st = slot.status.lock().unwrap();
+    match result {
+        Ok(Some(hs)) if !hs.is_ready() => {
+            let problems = hs.problems();
+            st.state = "error";
+            st.problems = problems.clone();
+            st.last_error = Some(format!("printer reports: {}", problems.join(", ")));
+            Check::Hold(problems)
+        }
+        Ok(_) => {
+            st.state = "online";
+            st.problems.clear();
+            Check::Go
+        }
+        Err(e) => {
+            let msg = format!("{address}: {e}");
+            st.state = "offline";
+            st.problems.clear();
+            st.last_error = Some(msg.clone());
+            Check::Down(msg)
+        }
+    }
+}
+
 async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uuid>) {
     let slot = &q.printers[&name];
     let address = slot.config.address.clone();
-    while let Some(id) = rx.recv().await {
+    let poll = slot.config.status_check
+        && !address.starts_with(DEVICE_PREFIX)
+        && !q.status_interval.is_zero();
+    let mut idle = tokio::time::interval(if poll {
+        q.status_interval
+    } else {
+        Duration::from_secs(3600)
+    });
+    idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let id = tokio::select! {
+            id = rx.recv() => match id { Some(id) => id, None => break },
+            _ = idle.tick() => {
+                if poll {
+                    let _ = check(slot).await;
+                }
+                continue;
+            }
+        };
+        let mut holds = 0u32;
         while let Some(job) = q.update(id, |j| {
             j.state = JobState::Printing;
             j.attempts += 1;
         }) {
-            match send(&address, job.payload.as_bytes()).await {
+            let sent = match check(slot).await {
+                Check::Go => send(&address, job.payload.as_bytes())
+                    .await
+                    .map_err(|e| format!("{address}: {e}")),
+                Check::Down(msg) => Err(msg),
+                Check::Hold(problems) => {
+                    // Not the printer's fault in a way retrying fixes on its
+                    // own, so it does not count toward max_attempts.
+                    holds += 1;
+                    let msg = format!("printer reports: {}", problems.join(", "));
+                    let job = q.update(id, |j| {
+                        j.attempts -= 1;
+                        j.state = JobState::Retrying;
+                        j.last_error = Some(msg.clone());
+                    });
+                    if let Some(job) = &job {
+                        let _ = q.spool.save(job);
+                    }
+                    let wait = backoff(holds)
+                        .max(Duration::from_secs(2))
+                        .min(Duration::from_secs(15));
+                    tracing::warn!(job = %id, printer = %name, "holding job, {msg}; checking again in {wait:?}");
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+            };
+            match sent {
                 Ok(()) => {
                     let job = q.update(id, |j| {
                         j.state = JobState::Done;
@@ -239,6 +371,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                     }
                     let mut st = slot.status.lock().unwrap();
                     st.state = "online";
+                    st.problems.clear();
                     st.last_error = None;
                     st.queued = st.queued.saturating_sub(1);
                     st.last_success_ms = Some(now_ms());
@@ -247,8 +380,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                     q.finish(id);
                     break;
                 }
-                Err(e) => {
-                    let msg = format!("{address}: {e}");
+                Err(msg) => {
                     {
                         let mut st = slot.status.lock().unwrap();
                         st.state = "offline";
