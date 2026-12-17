@@ -1,0 +1,80 @@
+{
+  "name": "Battery label with a GS1 Digital Link QR for the EU battery passport, 2x2 in",
+  "width_mm": 50.8,
+  "height_mm": 50.8,
+  "fields": [
+    {
+      "name": "model",
+      "required": true
+    },
+    {
+      "name": "gtin",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "serial",
+      "required": true
+    },
+    {
+      "name": "chemistry",
+      "required": true
+    },
+    {
+      "name": "capacity",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "text",
+      "x_mm": 3,
+      "y_mm": 3,
+      "height_mm": 3.5,
+      "content": "Battery passport"
+    },
+    {
+      "type": "text",
+      "x_mm": 3,
+      "y_mm": 8,
+      "height_mm": 2.5,
+      "content": "{{model}}"
+    },
+    {
+      "type": "barcode",
+      "symbology": "qr",
+      "x_mm": 3,
+      "y_mm": 13,
+      "content": "https://id.example.com/01/{{gtin}}/21/{{serial}}",
+      "module_dots": 4
+    },
+    {
+      "type": "text",
+      "x_mm": 28,
+      "y_mm": 14,
+      "height_mm": 2.2,
+      "content": "{{chemistry}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 28,
+      "y_mm": 18,
+      "height_mm": 2.2,
+      "content": "{{capacity}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 28,
+      "y_mm": 22,
+      "height_mm": 2.2,
+      "content": "SN {{serial}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 3,
+      "y_mm": 45,
+      "height_mm": 2,
+      "content": "Scan for the digital product passport"
+    }
+  ]
+}

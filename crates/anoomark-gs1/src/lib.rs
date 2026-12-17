@@ -179,6 +179,12 @@ impl Message {
     }
 
     fn new(elements: Vec<Element>) -> Result<Message> {
+        let m = Message::new_unpaired(elements)?;
+        m.check_pairings()?;
+        Ok(m)
+    }
+
+    fn new_unpaired(elements: Vec<Element>) -> Result<Message> {
         if elements.is_empty() {
             return Err(Error::Empty);
         }
@@ -192,9 +198,37 @@ impl Message {
                 None => out.push(e),
             }
         }
-        let m = Message { elements: out };
-        m.check_pairings()?;
-        Ok(m)
+        Ok(Message { elements: out })
+    }
+
+    /// Like [`Message::parse`], but without the AI pairing rules (for
+    /// example "(37) requires (00) with (02)"). Use it for one symbol of a
+    /// label whose symbols together carry the paired AIs, as on a GS1
+    /// logistic label, and check the whole label with [`Message::parse`]
+    /// or [`Message::combine`]. Check digits, formats and duplicates are
+    /// still checked.
+    pub fn parse_unpaired(input: &str) -> Result<Message> {
+        let s = input.trim();
+        let elements = if s.starts_with('(') {
+            parse_bracketed(s)?
+        } else if s.starts_with("http://") || s.starts_with("https://") {
+            Message::parse_digital_link(s)?.elements
+        } else {
+            parse_unbracketed(s)?
+        };
+        Message::new_unpaired(elements)
+    }
+
+    /// The union of several messages (one per symbol on a label), with the
+    /// pairing rules checked across all of them. An AI may appear in more
+    /// than one message only with the same value.
+    pub fn combine<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Result<Message> {
+        Message::new(
+            messages
+                .into_iter()
+                .flat_map(|m| m.elements.iter().cloned())
+                .collect(),
+        )
     }
 
     /// Parse bracketed (`(01)09520123456788(21)12345`) or unbracketed
@@ -754,5 +788,16 @@ mod tests {
         assert_eq!(pct(v), "A%2FB%25C%26D%3DE%3FF%23G%27H");
         assert_eq!(unpct(&pct(v)).unwrap(), v);
         assert!(unpct("%2").is_err());
+    }
+
+    #[test]
+    fn pairings_across_symbols() {
+        let a = Message::parse_unpaired("(02)10614141000415(37)40").unwrap();
+        assert!(Message::parse("(02)10614141000415(37)40").is_err());
+        let b = Message::parse_unpaired("(00)106141411234567897").unwrap();
+        assert_eq!(Message::combine([&a, &b]).unwrap().elements().len(), 3);
+        assert!(Message::combine([&a]).is_err());
+        // Formats and check digits are still enforced.
+        assert!(Message::parse_unpaired("(02)10614141000416(37)40").is_err());
     }
 }

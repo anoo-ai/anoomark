@@ -1,0 +1,49 @@
+{
+  "name": "Asset tag with logo, Code 128 and QR, 2x1 in",
+  "width_mm": 50.8,
+  "height_mm": 25.4,
+  "fields": [
+    {
+      "name": "asset_id",
+      "required": true
+    },
+    {
+      "name": "owner",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "image",
+      "x_mm": 2,
+      "y_mm": 2,
+      "width_mm": 8,
+      "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAAAAADH8yjkAAABZklEQVR42t2aS27EMAxDef9La4Cii5kknoiUqLjV2uJDYsAf0ghzwd2QHY9z9QGwrgYA7qoGQKZkAPIlAYAOAlrkvyDQJL9EoE//moBG/UsCGuUvEejVPxPQrH8ioFv/SEC7/oGAfv1PAgz6HwQaEAVAspUjgF/7uZ8EYW+hCHMAposaS84wPRjS7k6MhnZ6ICZsIwC9ar0BlHU+2TID0Dbb5MKyC0A73PwC5ENbpm8TgHxAngFUDv+JLbx2C/sbgNItcQdA7R59D4jaTf15QM3K+AHACsDNF6hWT/YX6WbSJoC8b7YpgLH+FABnLm4IYP3RNSCMgC+bPu8hcwDFpX4OEC36C5mHAGpWsAJEj/6lDmEOaLYRc42VbKl/AwiXPmnnCMbgHCA8+pOAsOjTvilt/e5nLZcAdvfdnx/4ExB/huNPofw5mj8JHMgy/WmsP08eSMQHMn3/q4SJdxUDL0Mm3raUGl4xJSqbm+1NXgAAAABJRU5ErkJggg=="
+    },
+    {
+      "type": "text",
+      "x_mm": 12,
+      "y_mm": 3,
+      "height_mm": 3,
+      "content": "{{owner}}"
+    },
+    {
+      "type": "barcode",
+      "symbology": "code128",
+      "x_mm": 2,
+      "y_mm": 12,
+      "content": "{{asset_id}}",
+      "height_mm": 8,
+      "module_dots": 2,
+      "human_readable": true
+    },
+    {
+      "type": "barcode",
+      "symbology": "qr",
+      "x_mm": 37,
+      "y_mm": 9,
+      "content": "https://assets.example.com/{{asset_id}}",
+      "module_dots": 3
+    }
+  ]
+}

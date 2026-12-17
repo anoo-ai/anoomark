@@ -1,0 +1,41 @@
+{
+  "name": "Warehouse bin location label with rotated zone, 4x1 in",
+  "width_mm": 101.6,
+  "height_mm": 25.4,
+  "fields": [
+    {
+      "name": "location",
+      "required": true
+    },
+    {
+      "name": "zone",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "text",
+      "x_mm": 3,
+      "y_mm": 3,
+      "height_mm": 3,
+      "content": "{{zone}}",
+      "rotation": 90
+    },
+    {
+      "type": "barcode",
+      "symbology": "code128",
+      "x_mm": 10,
+      "y_mm": 3,
+      "content": "{{location}}",
+      "height_mm": 13,
+      "module_dots": 3
+    },
+    {
+      "type": "text",
+      "x_mm": 70,
+      "y_mm": 4,
+      "height_mm": 8,
+      "content": "{{location}}"
+    }
+  ]
+}

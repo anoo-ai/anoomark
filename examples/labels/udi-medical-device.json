@@ -1,0 +1,70 @@
+{
+  "name": "Medical device UDI label (GS1 Data Matrix), 2x1 in",
+  "width_mm": 50.8,
+  "height_mm": 25.4,
+  "fields": [
+    {
+      "name": "gtin",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "expiry",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "lot",
+      "required": true
+    },
+    {
+      "name": "serial",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "barcode",
+      "symbology": "gs1_data_matrix",
+      "x_mm": 2,
+      "y_mm": 3,
+      "content": "(01){{gtin}}(17){{expiry}}(10){{lot}}(21){{serial}}",
+      "module_dots": 4
+    },
+    {
+      "type": "text",
+      "x_mm": 22,
+      "y_mm": 3,
+      "height_mm": 2.4,
+      "content": "UDI"
+    },
+    {
+      "type": "text",
+      "x_mm": 22,
+      "y_mm": 7,
+      "height_mm": 2.2,
+      "content": "(01){{gtin}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 22,
+      "y_mm": 11,
+      "height_mm": 2.2,
+      "content": "(17){{expiry}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 22,
+      "y_mm": 15,
+      "height_mm": 2.2,
+      "content": "(10){{lot}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 22,
+      "y_mm": 19,
+      "height_mm": 2.2,
+      "content": "(21){{serial}}"
+    }
+  ]
+}

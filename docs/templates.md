@@ -47,7 +47,10 @@ Positions are millimetres from the top-left corner of the label.
 | `symbology` | Standard | Content |
 |---|---|---|
 | `code128` | ISO/IEC 15417 | Printable ASCII |
-| `gs1_128` | GS1 General Specifications | Bracketed GS1 element strings, e.g. `(01){{gtin}}(17){{expiry}}(10){{lot}}`. Check digits, AI formats and AI pairings are verified at compile time, so a wrong GTIN fails before it reaches a printer. Printed with ZPL `^BC` mode D. |
+| `gs1_128` | GS1 General Specifications | Bracketed GS1 element strings, e.g. `(01){{gtin}}(17){{expiry}}(10){{lot}}`. Check digits and AI formats are verified at compile time, and AI pairing rules across all GS1 barcodes on the label, so a wrong GTIN fails before it reaches a printer. Printed with ZPL `^BC` mode D. |
+| `ean13` | ISO/IEC 15420 | 12 digits, or 13 with a check digit that is verified |
+| `upc_a` | ISO/IEC 15420 | 11 digits, or 12 with a verified check digit |
+| `ean8` | ISO/IEC 15420 | 7 digits, or 8 with a verified check digit |
 | `qr` | ISO/IEC 18004 | Any text; error correction level Q |
 | `data_matrix` | ISO/IEC 16022 (ECC 200) | Any text |
 | `gs1_data_matrix` | GS1 General Specifications | Bracketed GS1 element strings, as for `gs1_128`. Encoded with a leading FNC1 and FNC1 separators after variable-length fields. |

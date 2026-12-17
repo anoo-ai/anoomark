@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 ANOO Intelligence, LLC
 
-use crate::{code128, gf, parse, Command};
+use crate::{code128, ean, gf, parse, Command};
 
 /// A primitive in printer dots, origin top-left.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +85,12 @@ enum Pending {
     },
     Qr {
         mag: f64,
+    },
+    /// EAN-13 (`^BE`), UPC-A (`^BU`) or EAN-8 (`^B8`).
+    Ean {
+        kind: u8,
+        h: f64,
+        hr: bool,
     },
     DataMatrix {
         mag: f64,
@@ -252,6 +258,15 @@ impl State {
                     self.warn(cmd, "Code 128 mode U is previewed as automatic");
                 }
             }
+            "BE" | "BU" | "B8" => {
+                let a = cmd.args();
+                self.set_orient(a.first());
+                self.pending = Pending::Ean {
+                    kind: cmd.name.as_bytes()[1],
+                    h: n(1).unwrap_or(self.bar_h),
+                    hr: a.get(2).is_none_or(|v| *v != "N"),
+                };
+            }
             "BQ" => {
                 self.pending = Pending::Qr {
                     mag: n(2).unwrap_or(2.0),
@@ -415,6 +430,12 @@ impl State {
                     Err(e) => self.warn(cmd, format!("cannot encode Code 128 data: {e:?}")),
                 }
             }
+            (Pending::Ean { kind, h, hr }, Some(text)) => {
+                if baseline {
+                    y -= h;
+                }
+                self.ean(cmd, x, y, kind, h, hr, &text)
+            }
             (Pending::Qr { mag }, Some(text)) => self.qr(cmd, x, y, mag.clamp(1.0, 10.0), &text),
             (Pending::DataMatrix { mag, esc }, Some(text)) => {
                 self.data_matrix(cmd, x, y, mag.clamp(1.0, 40.0), esc, &text)
@@ -509,6 +530,53 @@ impl State {
                 self.bitmap(x, y, mag, width, bm.height(), |c, r| bits[r * width + c]);
             }
             Err(e) => self.warn(cmd, format!("cannot encode Data Matrix data: {e:?}")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ean(&mut self, cmd: &Command, x: f64, y: f64, kind: u8, h: f64, hr: bool, text: &str) {
+        let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let result = match kind {
+            b'E' => ean::ean13(&digits),
+            b'U' => ean::upc_a(&digits),
+            _ => ean::ean8(&digits),
+        };
+        let sym = match result {
+            Ok(s) => s,
+            Err(e) => return self.warn(cmd, format!("cannot encode EAN/UPC data: {e}")),
+        };
+        // Guard bars extend below the data bars, where the digits go.
+        let m = self.module;
+        let ext = 5.0 * m;
+        let mut i = 0;
+        while i < sym.modules.len() {
+            if !sym.modules[i] {
+                i += 1;
+                continue;
+            }
+            let g = sym.guard[i];
+            let run = sym.modules[i..]
+                .iter()
+                .zip(&sym.guard[i..])
+                .take_while(|(b, gg)| **b && **gg == g)
+                .count();
+            let bar_h = if g && hr { h + ext } else { h };
+            self.rect(x + i as f64 * m, y, run as f64 * m, bar_h);
+            i += run;
+        }
+        if hr {
+            let th = (m * 9.0).max(10.0);
+            let width = sym.modules.len() as f64 * m;
+            let cw = th * 0.55;
+            let tx = x + (width - cw * sym.digits.len() as f64).max(0.0) / 2.0;
+            self.label.shapes.push(Shape::Text {
+                x: tx,
+                y: y + h + ext + 2.0,
+                h: th,
+                w: 0.0,
+                text: sym.digits,
+                rotation: 0,
+            });
         }
     }
 
@@ -823,5 +891,25 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn ean_upc_draw() {
+        for zpl in [
+            "^XA^BY2^FO10,10^BEN,60,Y,N^FD400638133393^FS^XZ",
+            "^XA^BY2^FO10,10^BUN,60,Y,N,Y^FD03600029145^FS^XZ",
+            "^XA^BY2^FO10,10^B8N,60,Y,N^FD9638507^FS^XZ",
+        ] {
+            let l = render(zpl, 203);
+            assert!(l.warnings.is_empty(), "{zpl}: {:?}", l.warnings);
+            assert!(rects(&l).len() > 15, "{zpl}");
+        }
+        let l = render("^XA^BY2^FO0,0^BEN,60,Y,N^FD4006381333932^FS^XZ", 203);
+        assert_eq!(l.warnings.len(), 1, "bad check digit must warn");
+        // 95 modules wide at 2 dots per module, guard bars taller.
+        let l = render("^XA^BY2^FO0,0^BEN,60,N,N^FD400638133393^FS^XZ", 203);
+        let r = rects(&l);
+        assert_eq!(r.last().map(|r| r.0 + r.2), Some(190.0));
+        assert!(r.iter().all(|r| r.3 == 60.0));
     }
 }

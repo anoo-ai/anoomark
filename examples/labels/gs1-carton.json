@@ -1,0 +1,51 @@
+{
+  "name": "GS1 carton label, 4x3 in",
+  "width_mm": 101.6,
+  "height_mm": 76.2,
+  "fields": [
+    {
+      "name": "description",
+      "required": true
+    },
+    {
+      "name": "gtin",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "batch",
+      "required": true
+    },
+    {
+      "name": "expiry",
+      "required": true,
+      "numeric": true,
+      "max_length": 6
+    }
+  ],
+  "elements": [
+    {
+      "type": "text",
+      "x_mm": 4,
+      "y_mm": 4,
+      "height_mm": 4.5,
+      "content": "{{description}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 4,
+      "y_mm": 11,
+      "height_mm": 3,
+      "content": "GTIN {{gtin}}   LOT {{batch}}   EXP {{expiry}}"
+    },
+    {
+      "type": "barcode",
+      "symbology": "gs1_128",
+      "x_mm": 4,
+      "y_mm": 18,
+      "content": "(01){{gtin}}(17){{expiry}}(10){{batch}}",
+      "height_mm": 20,
+      "module_dots": 2
+    }
+  ]
+}

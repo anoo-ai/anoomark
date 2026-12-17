@@ -1,0 +1,184 @@
+{
+  "name": "GS1 logistic label (pallet, SSCC), 4x6 in",
+  "width_mm": 101.6,
+  "height_mm": 152.4,
+  "fields": [
+    {
+      "name": "ship_from",
+      "required": true
+    },
+    {
+      "name": "ship_to",
+      "required": true
+    },
+    {
+      "name": "sscc",
+      "required": true,
+      "numeric": true,
+      "max_length": 18
+    },
+    {
+      "name": "gtin",
+      "required": true,
+      "numeric": true,
+      "max_length": 14
+    },
+    {
+      "name": "count",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "batch",
+      "required": true
+    },
+    {
+      "name": "best_before",
+      "required": true,
+      "numeric": true,
+      "max_length": 6
+    }
+  ],
+  "elements": [
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 2,
+      "width_mm": 97.6,
+      "height_mm": 148.4,
+      "thickness_mm": 0.5
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 5,
+      "height_mm": 3,
+      "content": "FROM"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 9,
+      "height_mm": 4,
+      "content": "{{ship_from}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 52,
+      "y_mm": 5,
+      "height_mm": 3,
+      "content": "TO"
+    },
+    {
+      "type": "text",
+      "x_mm": 52,
+      "y_mm": 9,
+      "height_mm": 4,
+      "content": "{{ship_to}}"
+    },
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 22,
+      "width_mm": 97.6,
+      "height_mm": 0.4,
+      "thickness_mm": 0.4
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 25,
+      "height_mm": 3.5,
+      "content": "SSCC"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 30,
+      "height_mm": 6,
+      "content": "{{sscc}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 40,
+      "height_mm": 3,
+      "content": "CONTENT"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 44,
+      "height_mm": 4.5,
+      "content": "{{gtin}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 52,
+      "y_mm": 40,
+      "height_mm": 3,
+      "content": "COUNT"
+    },
+    {
+      "type": "text",
+      "x_mm": 52,
+      "y_mm": 44,
+      "height_mm": 4.5,
+      "content": "{{count}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 52,
+      "height_mm": 3,
+      "content": "BATCH/LOT"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 56,
+      "height_mm": 4.5,
+      "content": "{{batch}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 52,
+      "y_mm": 52,
+      "height_mm": 3,
+      "content": "BEST BEFORE (YYMMDD)"
+    },
+    {
+      "type": "text",
+      "x_mm": 52,
+      "y_mm": 56,
+      "height_mm": 4.5,
+      "content": "{{best_before}}"
+    },
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 64,
+      "width_mm": 97.6,
+      "height_mm": 0.4,
+      "thickness_mm": 0.4
+    },
+    {
+      "type": "barcode",
+      "symbology": "gs1_128",
+      "x_mm": 6,
+      "y_mm": 68,
+      "content": "(02){{gtin}}(37){{count}}(15){{best_before}}(10){{batch}}",
+      "height_mm": 18,
+      "module_dots": 2
+    },
+    {
+      "type": "barcode",
+      "symbology": "gs1_128",
+      "x_mm": 8,
+      "y_mm": 104,
+      "content": "(00){{sscc}}",
+      "height_mm": 30,
+      "module_dots": 3
+    }
+  ]
+}
