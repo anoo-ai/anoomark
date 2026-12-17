@@ -784,3 +784,90 @@ async fn template_versions_need_a_second_person_to_approve() {
         anoomark_agent::store::TemplateStore::open(dir.path().join("template-store")).unwrap();
     assert_eq!(store.approved("bin").unwrap().version, 3);
 }
+
+#[tokio::test]
+async fn preview_renders_drafts_and_the_printing_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path(), "127.0.0.1:1".into());
+    cfg.users = vec![
+        user("priya", &["edit"], "t-priya"),
+        user("line-3", &["print"], "t-line"),
+    ];
+    let app = api::router(build(&cfg, None).unwrap());
+
+    // The page itself is public and locked down; the data needs a token.
+    let res = app
+        .clone()
+        .oneshot(Request::get("/preview").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let csp = res.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe-eval"));
+    let html =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("/preview.js"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/preview.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = r#"{"template":"product-serial-4x2","data":{"product":"Widget","sku":"W-1","gtin":"09506000134352","serial":"S1"}}"#;
+    let (s, _) = call(&app, "POST", "/v1/preview", body, false).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // A fixed template, as it prints today.
+    let (s, p) = call_as(&app, "t-line", "POST", "/v1/preview", body).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert!(p["svg"].as_str().unwrap().starts_with("<svg"));
+    assert!(p["zpl"].as_str().unwrap().contains("Widget"));
+    assert_eq!(p["width_mm"], 101.6);
+    assert_eq!(p["warnings"].as_array().unwrap().len(), 0, "{p}");
+
+    // A draft can be previewed before anyone approves it.
+    let v1 = r#"{"name":"bin","width_mm":50,"height_mm":25,"fields":[{"name":"loc","required":true}],"elements":[{"type":"text","x_mm":2,"y_mm":2,"height_mm":4,"content":"BIN {{loc}}"}]}"#;
+    let (s, _) = call_as(&app, "t-priya", "POST", "/v1/templates/bin/versions", v1).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, p) = call_as(
+        &app,
+        "t-line",
+        "POST",
+        "/v1/preview",
+        r#"{"template":"bin","version":1,"data":{"loc":"<A&1>"},"dpi":300}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let svg = p["svg"].as_str().unwrap();
+    assert!(
+        svg.contains("BIN &lt;A&amp;1&gt;"),
+        "text is escaped in the SVG: {svg}"
+    );
+    let (s, e) = call_as(
+        &app,
+        "t-line",
+        "POST",
+        "/v1/preview",
+        r#"{"template":"bin"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "nothing approved yet: {e}");
+    let (s, e) = call_as(
+        &app,
+        "t-line",
+        "POST",
+        "/v1/preview",
+        r#"{"template":"bin","version":1}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "missing data: {e}");
+    let (s, _) = call_as(
+        &app,
+        "t-line",
+        "POST",
+        "/v1/preview",
+        r#"{"template":"bin","version":1,"data":{"loc":"x"},"dpi":7}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
