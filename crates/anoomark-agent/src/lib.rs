@@ -93,6 +93,10 @@ pub fn build(
             Arc::new(alerts::HttpSender),
             std::time::Duration::from_secs(config.alert_grace_secs),
         ),
+        // A failover primary waits to hear which jobs its standby printed.
+        failover
+            .as_ref()
+            .is_some_and(|f| f.role() == failover::PairRole::Primary),
     )?;
     if let Some(f) = &failover {
         failover::start(f.clone(), queue.clone());

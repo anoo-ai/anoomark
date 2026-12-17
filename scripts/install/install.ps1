@@ -127,17 +127,33 @@ auth_secret_file = "secret.txt"
         [System.IO.File]::WriteAllText($configPath, $minimalToml, (New-Object System.Text.UTF8Encoding $false))
     }
 
+    # Well-known SIDs, so this works on Windows in any language:
+    # S-1-5-18 SYSTEM, S-1-5-32-544 Administrators, S-1-5-19 LocalService.
+    function Invoke-Icacls {
+        & icacls @args | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls $($args -join ' ') failed with exit code $LASTEXITCODE" }
+    }
+    # Only SYSTEM, Administrators and the service account may read the
+    # secret and the config (webhook URLs and tokens live there).
+    function Protect-File($path) {
+        Invoke-Icacls $path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-19:R' /Q
+    }
+
+    Invoke-Icacls $Root /grant '*S-1-5-19:(OI)(CI)M' /Q
+    Protect-File $configPath
+
     $secretPath = Join-Path $Root "secret.txt"
     if (-not (Test-Path -Path $secretPath)) {
+        # Create it empty and locked down before the secret goes in.
+        [System.IO.File]::WriteAllText($secretPath, '')
+        Protect-File $secretPath
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         $bytes = New-Object byte[] 32
         $rng.GetBytes($bytes)
         $secretBase64 = [Convert]::ToBase64String($bytes)
         [System.IO.File]::WriteAllText($secretPath, $secretBase64, [System.Text.Encoding]::ASCII)
     }
-
-    & icacls $Root /grant "NT AUTHORITY\LocalService:(OI)(CI)M" /Q
-    & icacls $secretPath /inheritance:r /grant "SYSTEM:R" "Administrators:R" "NT AUTHORITY\LocalService:R" /Q
+    Protect-File $secretPath
 
     $activeAgentExe = Join-Path $Root "anoomark-agent.exe"
     $activeCliExe = Join-Path $Root "anoomark.exe"

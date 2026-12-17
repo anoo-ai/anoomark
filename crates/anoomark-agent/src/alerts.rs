@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 
+/// At most one `job_failed` alert per printer in this window.
+const JOB_FAILED_WINDOW: Duration = Duration::from_secs(60);
+
+/// At most this many webhook calls at once.
+static DELIVERIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 const AUDIT_BROKEN_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 /// Categories of alert events emitted by the printing agent.
@@ -314,6 +320,10 @@ impl Alerter {
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
             ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
             let mut last_audit_broken: Option<Instant> = None;
+            // One job_failed alert per printer per minute: a dead printer
+            // with a long queue must not flood the webhook.
+            let mut last_job_failed: std::collections::HashMap<String, Instant> =
+                Default::default();
 
             loop {
                 tokio::select! {
@@ -329,6 +339,13 @@ impl Alerter {
                                 debouncer.observe(&printer, &state, &problems, now_ms());
                             }
                             Some(AlerterMessage::JobFailed { printer, job, error }) => {
+                                let recent = last_job_failed
+                                    .get(&printer)
+                                    .is_some_and(|t| t.elapsed() < JOB_FAILED_WINDOW);
+                                if recent {
+                                    continue;
+                                }
+                                last_job_failed.insert(printer.clone(), Instant::now());
                                 let alert = Alert {
                                     event: EventKind::JobFailed,
                                     site: site.clone(),
@@ -430,6 +447,9 @@ fn deliver_alert(
         let event = alert.event;
 
         tokio::spawn(async move {
+            let Ok(_permit) = DELIVERIES.acquire().await else {
+                return;
+            };
             let total_attempts = delays.len() + 1;
             for attempt in 0..total_attempts {
                 let sender = Arc::clone(&sender);

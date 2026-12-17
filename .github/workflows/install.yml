@@ -46,7 +46,8 @@ jobs:
           systemctl is-active anoomark-agent
           test "$(readlink /opt/anoomark/current)" = /opt/anoomark/0.0.1
           sudo test -s /etc/anoomark/secret.txt
-          test "$(stat -c %a /etc/anoomark/secret.txt)" = 640
+          test "$(sudo stat -c %a /etc/anoomark/secret.txt)" = 640
+          test "$(sudo stat -c %a /etc/anoomark/agent.toml)" = 640
       - name: Upgrade
         run: |
           set -eux
@@ -109,6 +110,10 @@ jobs:
           if ((Get-Service AnooMarkAgent).Status -ne 'Running') { throw 'service not running' }
           $bytes = [IO.File]::ReadAllBytes("$root\agent.toml")
           if ($bytes[0] -eq 0xEF) { throw 'agent.toml has a byte order mark' }
+          foreach ($f in 'secret.txt', 'agent.toml') {
+            $who = (Get-Acl (Join-Path $root $f)).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+            if ($who | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-19' }) { throw "$f is readable by others: $who" }
+          }
           & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.2-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS
           if (-not (healthy)) { throw 'not running after upgrade' }
           $rolledBack = $false
