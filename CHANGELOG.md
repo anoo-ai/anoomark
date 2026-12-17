@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Agent: printer status over ZPL `~HS`. Before each job and every `status_interval_secs` while idle, the agent asks the printer for its status; while it reports paper out, head open, ribbon out, paused or similar, jobs wait in the agent's spool instead of the printer's memory, and these holds do not count toward `max_attempts`. `/v1/printers` and the status page show `error` with the problems. Printers that do not answer are printed to as before; `status_check = false` turns it off. The emulator answers `~HS` and can fake a fault (`anoomark emulate --fault paper-out`). Parser in `anoomark_zpl::status`.
+- Agent: HTTPS with `[tls] cert`/`key` (rustls, ring provider) and `auth_secret_file`.
+- Agent: runs as a Windows service (`anoomark-agent service install|uninstall`), automatic delayed start, restarts on failure, logs next to its config. See [docs/windows-service.md](docs/windows-service.md).
 - `anoomark import`: turn ZPL that an existing system prints (BarTender, NiceLabel, Loftware, D365 or hand-written), or a `^DF` stored format with `^FN` fields, into a template. Logos become PNG images, GS1 barcodes become `gs1_128`/`gs1_data_matrix`, and anything not imported is reported. See [docs/import.md](docs/import.md). New `zpl_import` fuzz target.
 - Templates: `gs1_128` and `gs1_data_matrix` symbologies (bracketed GS1 element strings, checked with `anoomark-gs1` at compile time), `rotation` on text and barcodes, and an `image` element for logos (PNG, scaled and thresholded to a `^GF` graphic with ZPL compression). New [docs/templates.md](docs/templates.md).
 - Preview: Code 128 mode D (GS1-128 with bracketed data) and ZPL invocation codes (`>8` FNC1, subset codes, `><`).

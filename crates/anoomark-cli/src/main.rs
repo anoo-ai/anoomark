@@ -84,6 +84,10 @@ enum Cmd {
         /// Emulated printer resolution in dots per inch.
         #[arg(long, default_value_t = 203)]
         dpi: u32,
+        /// Report a fault in answers to `~HS` status requests, to test how
+        /// the agent holds jobs: paper-out, head-open, ribbon-out or paused.
+        #[arg(long)]
+        fault: Option<Fault>,
     },
     /// Dynamics 365 connector tools.
     #[command(subcommand)]
@@ -141,7 +145,34 @@ enum D365Cmd {
     },
 }
 
-fn emulate(listen: &str, out: &std::path::Path, dpi: u32) -> Result<()> {
+/// Faults the emulator can report to `~HS`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Fault {
+    PaperOut,
+    HeadOpen,
+    RibbonOut,
+    Paused,
+}
+
+/// A `~HS` host status reply (three STX/ETX framed strings, as in Zebra's
+/// public ZPL II guide) for a ready printer, or one with `fault`.
+fn host_status(fault: Option<Fault>, dpi: u32) -> String {
+    let f = |x: Fault| u8::from(matches!(fault, Some(y) if y as u8 == x as u8));
+    format!(
+        "030,{},{},{:04},000,0,0,0,000,0,0,0
+001,0,{},{},{},2,6,0,00000000,1,000
+1234,0
+",
+        f(Fault::PaperOut),
+        f(Fault::Paused),
+        dpi * 6,
+        f(Fault::HeadOpen),
+        f(Fault::RibbonOut),
+        f(Fault::RibbonOut), // ribbon out only matters in thermal transfer mode
+    )
+}
+
+fn emulate(listen: &str, out: &std::path::Path, dpi: u32, fault: Option<Fault>) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let listener =
         std::net::TcpListener::bind(listen).with_context(|| format!("binding {listen}"))?;
@@ -172,8 +203,24 @@ fn emulate(listen: &str, out: &std::path::Path, dpi: u32) -> Result<()> {
         };
         let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
         let mut buf = Vec::new();
-        if let Err(e) = conn.read_to_end(&mut buf) {
-            eprintln!("read failed: {e}");
+        let mut answered = 0;
+        let mut chunk = [0u8; 8192];
+        loop {
+            match conn.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => {
+                    eprintln!("read failed: {e}");
+                    break;
+                }
+            }
+            // Answer each ~HS status request as it arrives.
+            let asked = buf.windows(3).filter(|w| w == b"~HS").count();
+            while answered < asked {
+                use std::io::Write;
+                let _ = conn.write_all(host_status(fault, dpi).as_bytes());
+                answered += 1;
+            }
         }
         let text = String::from_utf8_lossy(&buf);
         for label in text.split_inclusive("^XZ").filter(|l| l.contains("^XA")) {
@@ -285,7 +332,12 @@ fn main() -> Result<()> {
             }
             println!("ok");
         }
-        Cmd::Emulate { listen, out, dpi } => emulate(&listen, &out, dpi)?,
+        Cmd::Emulate {
+            listen,
+            out,
+            dpi,
+            fault,
+        } => emulate(&listen, &out, dpi, fault)?,
         Cmd::D365(D365Cmd::Simulate {
             url,
             printer,
@@ -369,4 +421,25 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anoomark_zpl::status::parse_host_status;
+
+    #[test]
+    fn emulated_host_status_parses() {
+        let ready = parse_host_status(host_status(None, 203).as_bytes()).unwrap();
+        assert!(ready.is_ready());
+        for (fault, problem) in [
+            (Fault::PaperOut, "paper out"),
+            (Fault::HeadOpen, "head open"),
+            (Fault::RibbonOut, "ribbon out"),
+            (Fault::Paused, "paused"),
+        ] {
+            let st = parse_host_status(host_status(Some(fault), 203).as_bytes()).unwrap();
+            assert_eq!(st.problems(), vec![problem]);
+        }
+    }
 }

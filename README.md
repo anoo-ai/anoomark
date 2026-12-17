@@ -98,7 +98,8 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Edge agent: HTTP API, durable spool, in-order delivery with retry, printer status | ✅ |
 | Printer emulator for tests and demos | ✅ |
 | Dynamics 365 SCM external label service connector (ZPL and variable layouts) | 🧪 preview |
-| TLS in the agent, outbound-only mode, printer status over SNMP/`~HS` | 🔜 |
+| Agent: HTTPS, printer status over `~HS` (jobs wait in the spool while a printer reports paper out or head open), Windows service ([setup](docs/windows-service.md)) | ✅ |
+| Agent: outbound-only mode, SNMP status | 🔜 |
 
 ## Roadmap
 

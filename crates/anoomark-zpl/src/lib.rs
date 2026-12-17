@@ -23,6 +23,7 @@ pub mod code128;
 pub mod gf;
 mod parse;
 mod render;
+pub mod status;
 mod svg;
 
 pub use parse::{parse, Command};

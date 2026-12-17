@@ -53,7 +53,12 @@ pub fn build(
     secret: Option<String>,
 ) -> anyhow::Result<Arc<api::AppState>> {
     let spool = spool::Spool::open(&config.spool_dir)?;
-    let queue = queue::Queue::start(&config.printers, spool, config.max_attempts)?;
+    let queue = queue::Queue::start(
+        &config.printers,
+        spool,
+        config.max_attempts,
+        std::time::Duration::from_secs(config.status_interval_secs),
+    )?;
     let templates = match &config.templates_dir {
         Some(d) => load_templates(d)?,
         None => HashMap::new(),

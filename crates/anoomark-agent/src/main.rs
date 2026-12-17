@@ -3,11 +3,15 @@
 
 //! `anoomark-agent` binary.
 
+use std::future::Future;
 use std::path::PathBuf;
 
 use anoomark_agent::{api, build, config::Config};
 use anyhow::{Context, Result};
 use clap::Parser;
+
+#[cfg(windows)]
+mod service;
 
 /// AnooMark edge agent: print queue, printer status and ERP connectors.
 #[derive(Parser)]
@@ -16,23 +20,75 @@ struct Args {
     /// Configuration file.
     #[arg(short, long, default_value = "agent.toml")]
     config: PathBuf,
+
+    /// Windows service management subcommands.
+    #[cfg(windows)]
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
-    let args = Args::parse();
-    let text = std::fs::read_to_string(&args.config)
-        .with_context(|| format!("reading {}", args.config.display()))?;
+#[cfg(windows)]
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Windows service operations.
+    Service {
+        /// Subcommand action to perform.
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[cfg(windows)]
+#[derive(clap::Subcommand)]
+enum ServiceAction {
+    /// Install the Windows service.
+    Install {
+        /// Service name.
+        #[arg(long, default_value = service::DEFAULT_NAME)]
+        name: String,
+
+        /// Path to configuration file.
+        #[arg(short, long, default_value = "agent.toml")]
+        config: PathBuf,
+    },
+    /// Uninstall the Windows service.
+    Uninstall {
+        /// Service name.
+        #[arg(long, default_value = service::DEFAULT_NAME)]
+        name: String,
+    },
+    /// Run the Windows service (entry point started by the Service Control Manager).
+    Run {
+        /// Service name.
+        #[arg(long, default_value = service::DEFAULT_NAME)]
+        name: String,
+
+        /// Path to configuration file.
+        #[arg(short, long, default_value = "agent.toml")]
+        config: PathBuf,
+    },
+}
+
+/// Runs the AnooMark edge agent server until the `shutdown` future resolves.
+pub async fn serve(
+    config_path: PathBuf,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    let text = std::fs::read_to_string(&config_path)
+        .with_context(|| format!("reading {}", config_path.display()))?;
     let config = Config::from_toml(&text)?;
 
-    let secret = std::env::var(&config.auth_secret_env)
-        .ok()
-        .filter(|s| !s.is_empty());
+    let secret = match &config.auth_secret_file {
+        Some(p) => Some(
+            std::fs::read_to_string(p)
+                .with_context(|| format!("reading auth_secret_file {}", p.display()))?
+                .trim()
+                .to_string(),
+        )
+        .filter(|s| !s.is_empty()),
+        None => std::env::var(&config.auth_secret_env).ok(),
+    }
+    .filter(|s| !s.is_empty());
     if secret.is_none() {
         anyhow::ensure!(
             config.listen.ip().is_loopback(),
@@ -47,18 +103,77 @@ async fn main() -> Result<()> {
     }
 
     let state = build(&config, secret)?;
+    let app = api::router(state.clone());
+    let Some(tls) = &config.tls else {
+        tracing::info!(
+            printers = config.printers.len(),
+            templates = state.templates.len(),
+            "listening on http://{}",
+            config.listen
+        );
+        let listener = tokio::net::TcpListener::bind(config.listen).await?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown)
+            .await?;
+        return Ok(());
+    };
+    let rustls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+        .await
+        .with_context(|| {
+            format!(
+                "loading TLS certificate {} and key {}",
+                tls.cert.display(),
+                tls.key.display()
+            )
+        })?;
     tracing::info!(
         printers = config.printers.len(),
         templates = state.templates.len(),
-        "listening on http://{}",
+        "listening on https://{}",
         config.listen
     );
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("shutting down; queued jobs stay in the spool");
-        })
+    let handle = axum_server::Handle::new();
+    let h = handle.clone();
+    tokio::spawn(async move {
+        shutdown.await;
+        h.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+    });
+    axum_server::bind_rustls(config.listen, rustls)
+        .handle(handle)
+        .serve(app.into_make_service())
         .await?;
     Ok(())
+}
+
+fn main() -> Result<()> {
+    // TLS for the API uses rustls with the ring provider (no C toolchain
+    // needed on musl, armv7 or Windows), as the CLI does.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let args = Args::parse();
+
+    #[cfg(windows)]
+    if let Some(Command::Service { action }) = args.command {
+        return match action {
+            ServiceAction::Install { name, config } => service::install(&name, &config),
+            ServiceAction::Uninstall { name } => service::uninstall(&name),
+            ServiceAction::Run { name, config } => service::run(&name, config),
+        };
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("building tokio runtime")?;
+
+    runtime.block_on(serve(args.config, async {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("shutting down; queued jobs stay in the spool");
+    }))
 }
