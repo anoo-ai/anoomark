@@ -19,6 +19,9 @@
 //! | GET | `/v1/site` | this agent's site name, version and printers |
 //! | GET | `/v1/fleet` | this agent and its `[[fleet]]` peers |
 //! | GET | `/fleet` | fleet page for people (the page asks for a token) |
+//! | GET | `/v1/failover` | failover role and mode |
+//! | POST | `/v1/failover/release` | hand printing back to the primary (standby, role `admin`) |
+//! | POST | `/v1/replica/jobs`, `/v1/replica/heartbeat` | from the primary to its standby (role `replicate`) |
 //! | GET | `/v1/templates` | templates and their approved version |
 //! | GET | `/v1/templates/{name}` | a template's versions |
 //! | GET | `/v1/templates/{name}/versions/{v}` | one version's JSON and approval record |
@@ -72,6 +75,45 @@ pub struct AppState {
     pub site: String,
     /// Other agents in the fleet view.
     pub fleet: Vec<crate::fleet::FleetPeer>,
+    /// Failover pair state, if configured.
+    pub failover: Option<Arc<crate::failover::Failover>>,
+}
+
+impl AppState {
+    /// Whether this agent accepts new jobs (always, without failover).
+    fn active(&self) -> bool {
+        self.failover
+            .as_ref()
+            .is_none_or(|f| f.mode() == crate::failover::Mode::Active)
+    }
+
+    fn refuse_if_passive(&self) -> Result<(), ApiError> {
+        if self.active() {
+            Ok(())
+        } else {
+            Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this agent is not the active one of its failover pair; send jobs to the other agent".into(),
+            ))
+        }
+    }
+
+    fn role_label(&self) -> String {
+        self.failover
+            .as_ref()
+            .map_or_else(|| "agent".to_string(), |f| f.describe())
+    }
+
+    /// Submit a job and, on a failover primary, copy it to the standby.
+    async fn accept(&self, job: Job) -> Result<Uuid, ApiError> {
+        self.refuse_if_passive()?;
+        let copy = self.failover.as_ref().map(|f| (f.clone(), job.clone()));
+        let id = self.queue.submit(job)?;
+        if let Some((f, job)) = copy {
+            let _ = tokio::task::spawn_blocking(move || f.replicate_now(&job)).await;
+        }
+        Ok(id)
+    }
 }
 
 /// An API error rendered as `{"error": "..."}`.
@@ -128,6 +170,7 @@ fn role_name(r: Role) -> &'static str {
         Role::Edit => "edit",
         Role::Approve => "approve",
         Role::Audit => "audit",
+        Role::Replicate => "replicate",
         Role::Admin => "admin",
     }
 }
@@ -206,6 +249,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/audit/verify", get(audit_verify))
         .route("/me", get(me))
         .route("/site", get(site))
+        .route("/failover", get(failover_status))
+        .route("/failover/release", post(failover_release))
+        .route(
+            "/replica/jobs",
+            post(replica_job).layer(DefaultBodyLimit::max(crate::failover::MAX_REPLICA)),
+        )
+        .route("/replica/heartbeat", post(replica_heartbeat))
         .route("/fleet", get(fleet))
         .route("/preview", post(preview))
         .route("/templates", get(list_templates))
@@ -226,7 +276,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(status_page))
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(healthz))
         .route("/preview", get(preview_page))
         .route("/preview.js", get(preview_js))
         .route("/fleet", get(fleet_page))
@@ -431,7 +481,7 @@ async fn submit_job(
         _ => return Err(bad("give exactly one of `zpl` or `template`")),
     };
     let job = st.build(&user, &r.printer, content, r.copies, Source::Api)?;
-    let id = st.queue.submit(job)?;
+    let id = st.accept(job).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({ "id": id, "state": "queued" })),
@@ -449,7 +499,7 @@ async fn d365_print(
     need(&user, Role::Print)?;
     let req = anoomark_d365::parse_print_request(&body).map_err(bad)?;
     let job = st.build(&user, &req.printer, req.content, req.copies, Source::D365)?;
-    let id = st.queue.submit(job)?;
+    let id = st.accept(job).await?;
     tracing::info!(job = %id, printer = %req.printer, "accepted D365 print request");
     Ok((StatusCode::OK, Json(json!({ "id": id, "state": "queued" }))))
 }
@@ -591,11 +641,15 @@ async fn preview(
 }
 
 async fn site(State(st): State<Arc<AppState>>) -> Json<crate::fleet::SiteSummary> {
-    Json(crate::fleet::local_summary(&st.site, "agent", &st.queue))
+    Json(crate::fleet::local_summary(
+        &st.site,
+        &st.role_label(),
+        &st.queue,
+    ))
 }
 
 async fn fleet(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let local = crate::fleet::local_summary(&st.site, "agent", &st.queue);
+    let local = crate::fleet::local_summary(&st.site, &st.role_label(), &st.queue);
     let agents = crate::fleet::collect(local, &st.fleet).await;
     Json(json!({ "generated_ms": now_ms(), "agents": agents }))
 }
@@ -623,6 +677,75 @@ async fn fleet_js() -> impl IntoResponse {
         ],
         include_str!("../web/fleet.js"),
     )
+}
+
+/// Liveness for people and load balancers: 200 when this agent takes
+/// jobs, 503 when it is the passive half of a failover pair.
+async fn healthz(State(st): State<Arc<AppState>>) -> Response {
+    if st.active() {
+        "ok".into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "standby").into_response()
+    }
+}
+
+fn no_failover() -> ApiError {
+    ApiError(
+        StatusCode::NOT_FOUND,
+        "failover is not configured on this agent".into(),
+    )
+}
+
+async fn failover_status(
+    State(st): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let f = st.failover.as_ref().ok_or_else(no_failover)?;
+    Ok(Json(f.status()))
+}
+
+async fn failover_release(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    need(&user, Role::Admin)?;
+    let f = st.failover.as_ref().ok_or_else(no_failover)?;
+    f.release(&st.queue)
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    tracing::warn!(user = %user.name, "failover: standby released by an administrator");
+    Ok(Json(f.status()))
+}
+
+async fn replica_job(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+    Json(job): Json<Job>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    need(&user, Role::Replicate)?;
+    let f = st.failover.clone().ok_or_else(no_failover)?;
+    if f.role() != crate::failover::PairRole::Standby {
+        return Err(bad("this agent is not a standby"));
+    }
+    tokio::task::spawn_blocking(move || f.store_replica(&job))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+    Ok(Json(json!({ "stored": true })))
+}
+
+async fn replica_heartbeat(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+    Json(hb): Json<crate::failover::Heartbeat>,
+) -> Result<Json<crate::failover::HeartbeatReply>, ApiError> {
+    need(&user, Role::Replicate)?;
+    let f = st.failover.clone().ok_or_else(no_failover)?;
+    if f.role() != crate::failover::PairRole::Standby {
+        return Err(bad("this agent is not a standby"));
+    }
+    let reply = tokio::task::spawn_blocking(move || f.heartbeat(&hb))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(reply))
 }
 
 async fn me(Extension(user): Extension<User>) -> Json<User> {

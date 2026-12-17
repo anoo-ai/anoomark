@@ -12,6 +12,7 @@
 //! | `edit` | create template drafts |
 //! | `approve` | approve or reject drafts written by someone else |
 //! | `audit` | read and verify the audit log |
+//! | `replicate` | send job copies and heartbeats to a failover standby (for the primary agent's token) |
 //! | `admin` | everything |
 //!
 //! Every user may read printers, jobs and templates.
@@ -32,6 +33,8 @@ pub enum Role {
     Approve,
     /// Read and verify the audit log.
     Audit,
+    /// Replicate jobs to this agent as a failover standby.
+    Replicate,
     /// Everything.
     Admin,
 }

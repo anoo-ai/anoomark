@@ -70,6 +70,9 @@ pub struct Config {
     /// Other agents to show in this agent's fleet view (`/fleet`).
     #[serde(default)]
     pub fleet: Vec<crate::fleet::FleetPeer>,
+    /// Failover between a primary and a standby agent.
+    #[serde(default)]
+    pub failover: Option<crate::failover::FailoverConfig>,
     /// Printers this agent drives.
     #[serde(default)]
     pub printers: Vec<PrinterConfig>,

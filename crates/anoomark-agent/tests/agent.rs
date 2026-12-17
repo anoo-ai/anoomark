@@ -54,6 +54,7 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         alerts: Vec::new(),
         alert_grace_secs: 60,
         fleet: Vec::new(),
+        failover: None,
         printers: vec![PrinterConfig {
             name: "DOCK-01".into(),
             address,
@@ -1096,4 +1097,196 @@ async fn fleet_view_shows_peers_and_unreachable_ones() {
         .to_str()
         .unwrap()
         .contains("script-src 'self'"));
+}
+
+/// A TCP proxy that can be cut, to make an agent look dead to its peer.
+async fn cuttable_proxy(target: String) -> (String, Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let up = Arc::new(AtomicBool::new(true));
+    let u = up.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut inbound, _)) = listener.accept().await else {
+                break;
+            };
+            if !u.load(Ordering::SeqCst) {
+                drop(inbound);
+                continue;
+            }
+            let target = target.clone();
+            tokio::spawn(async move {
+                if let Ok(mut out) = tokio::net::TcpStream::connect(target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                }
+            });
+        }
+    });
+    (url, up)
+}
+
+async fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    for _ in 0..secs * 20 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+async fn get_status(app: &axum::Router, uri: &str) -> StatusCode {
+    app.clone()
+        .oneshot(
+            Request::get(uri)
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn standby_takes_over_when_the_primary_goes_silent() {
+    use std::sync::atomic::Ordering;
+    // Standby S, served over HTTP, with a working printer.
+    let dir_s = tempfile::tempdir().unwrap();
+    let printer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let printer_addr = printer.local_addr().unwrap().to_string();
+    let printed = fake_printer(printer).await;
+    let mut cfg_s = config(dir_s.path(), printer_addr);
+    cfg_s.users = vec![user("primary", &["replicate"], "t-repl")];
+    cfg_s.failover = Some(
+        serde_json::from_value(serde_json::json!({
+            "role": "standby", "heartbeat_secs": 1, "takeover_after_secs": 3,
+            "replica_dir": dir_s.path().join("replica"),
+        }))
+        .unwrap(),
+    );
+    let state_s = build(&cfg_s, Some(SECRET.into())).unwrap();
+    let app_s = api::router(state_s.clone());
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_s = ls.local_addr().unwrap().to_string();
+    let serve_s = app_s.clone();
+    tokio::spawn(async move { axum::serve(ls, serve_s).await.unwrap() });
+    let (proxy, link) = cuttable_proxy(addr_s).await;
+
+    // Primary P, whose printer is unreachable, so its job stays pending.
+    let dir_p = tempfile::tempdir().unwrap();
+    std::fs::write(dir_p.path().join("standby.token"), "t-repl").unwrap();
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap().to_string();
+    drop(dead);
+    let mut cfg_p = config(dir_p.path(), dead_addr);
+    cfg_p.failover = Some(
+        serde_json::from_value(serde_json::json!({
+            "role": "primary", "peer": proxy, "heartbeat_secs": 1,
+            "peer_token_file": dir_p.path().join("standby.token"),
+        }))
+        .unwrap(),
+    );
+    let state_p = build(&cfg_p, Some(SECRET.into())).unwrap();
+    let app_p = api::router(state_p.clone());
+
+    // P becomes active once S answers; S stays passive.
+    let p = state_p.failover.clone().unwrap();
+    let s = state_s.failover.clone().unwrap();
+    wait_until("primary active", 5, || {
+        p.mode() == anoomark_agent::failover::Mode::Active
+    })
+    .await;
+    assert_eq!(get_status(&app_p, "/healthz").await, StatusCode::OK);
+    assert_eq!(
+        get_status(&app_s, "/healthz").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (st, _) = call(
+        &app_s,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a passive standby takes no jobs"
+    );
+
+    // A job on P is copied to S at once.
+    let (st, r) = call(
+        &app_p,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FDsaved by the standby^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let id = r["id"].as_str().unwrap().to_string();
+    assert!(dir_s
+        .path()
+        .join("replica")
+        .join(format!("{id}.json"))
+        .exists());
+
+    // P "dies": S takes over after 3 s and prints the copy.
+    link.store(false, Ordering::SeqCst);
+    wait_until("standby prints the job", 10, || {
+        printed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("saved by the standby"))
+    })
+    .await;
+    assert_eq!(s.mode(), anoomark_agent::failover::Mode::Active);
+    assert_eq!(get_status(&app_s, "/healthz").await, StatusCode::OK);
+    let audit_s =
+        anoomark_agent::audit::read_range(&dir_s.path().join("audit.jsonl"), 0, 10).unwrap();
+    assert_eq!(audit_s[0].entry.event, "job_taken_over");
+
+    // P comes back: it learns S took over, drops the job and steps aside.
+    link.store(true, Ordering::SeqCst);
+    wait_until("primary passive", 10, || {
+        p.mode() == anoomark_agent::failover::Mode::Passive
+    })
+    .await;
+    wait_until("job handed over", 5, || state_p.queue.pending().is_empty()).await;
+    assert_eq!(
+        get_status(&app_p, "/healthz").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (st, _) = call(
+        &app_p,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    let audit_p =
+        anoomark_agent::audit::read_range(&dir_p.path().join("audit.jsonl"), 0, 10).unwrap();
+    assert!(audit_p.iter().any(|r| r.entry.event == "job_handed_over"));
+    assert_eq!(
+        printed.lock().unwrap().len(),
+        1,
+        "printed once, by the standby"
+    );
+
+    // An administrator hands printing back to P.
+    let (st, _) = call_as(&app_s, "t-repl", "POST", "/v1/failover/release", "").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, r) = call(&app_s, "POST", "/v1/failover/release", "", true).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    wait_until("primary active again", 10, || {
+        p.mode() == anoomark_agent::failover::Mode::Active
+    })
+    .await;
+    assert_eq!(s.mode(), anoomark_agent::failover::Mode::Passive);
 }
