@@ -18,6 +18,8 @@ pub mod config;
 pub mod job;
 pub mod queue;
 pub mod spool;
+pub mod store;
+pub mod users;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,6 +55,15 @@ pub fn build(
     config: &config::Config,
     secret: Option<String>,
 ) -> anyhow::Result<Arc<api::AppState>> {
+    // Everything that can fail on bad configuration comes before the
+    // printer workers start.
+    let users = users::Users::new(&config.users, secret.as_deref())?;
+    let store = store::TemplateStore::open(&config.template_store)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", config.template_store.display()))?;
+    let templates = match &config.templates_dir {
+        Some(d) => load_templates(d)?,
+        None => HashMap::new(),
+    };
     let spool = spool::Spool::open(&config.spool_dir)?;
     let audit = Arc::new(audit::AuditLog::open(&config.audit_file).map_err(|e| {
         anyhow::anyhow!(
@@ -67,13 +78,10 @@ pub fn build(
         std::time::Duration::from_secs(config.status_interval_secs),
         audit,
     )?;
-    let templates = match &config.templates_dir {
-        Some(d) => load_templates(d)?,
-        None => HashMap::new(),
-    };
     Ok(Arc::new(api::AppState {
         queue,
         templates,
-        secret,
+        store,
+        users,
     }))
 }

@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Agent: template versions with four-eyes approval. `POST /v1/templates/{name}/versions` stores a new draft version; someone other than its author approves or rejects it; jobs print only the approved version, and the previous one becomes `superseded`. Stored in `template_store` with SHA-256 checks; every step is in the audit log. See [docs/template-approvals.md](docs/template-approvals.md).
+- Agent: named API users with roles (`print`, `edit`, `approve`, `audit`, `admin`) in `[[users]]`, holding only token hashes; `anoomark-agent new-token`; `GET /v1/me`. The audit log records who asked for each job. The shared secret still works as user `api` with every role.
 - Agent: tamper-evident audit log (`audit_file`, `audit.jsonl` by default). Every accepted, printed and failed job is one hash-chained JSON line with the time, printer, template, copies and SHA-256 of the exact label bytes. A job whose audit record cannot be written is refused. `GET /v1/audit` pages through it and `GET /v1/audit/verify` checks the chain, including records cut from the end. See [docs/audit.md](docs/audit.md).
 - [Real-world label set](examples/labels): ten formats (GS1 pallet SSCC and carton, medical device UDI, pharmaceutical unit, battery passport QR, chemical label with pictogram, warehouse location, retail shelf, asset tag, shipping), compiled at 203/300/600 dpi and previewed without warnings in CI. `scripts/labels.sh` regenerates them.
 - EAN-13, UPC-A and EAN-8: template symbologies `ean13`, `upc_a`, `ean8` (check digits verified) and preview of `^BE`, `^BU`, `^B8`. Encoder in `anoomark_zpl::ean`.

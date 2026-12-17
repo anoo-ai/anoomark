@@ -24,6 +24,16 @@ max_attempts = 20
 # (docs/audit.md). Never edit it; check it with GET /v1/audit/verify.
 audit_file = "audit.jsonl"
 
+# Versioned templates with four-eyes approval (docs/template-approvals.md).
+template_store = "template-store"
+
+# Named users with roles; only the SHA-256 of each token is stored here.
+# Create one with: anoomark-agent new-token --user priya
+# [[users]]
+# name = "priya"
+# roles = ["edit"]            # print, edit, approve, audit, admin
+# token_sha256 = "<64 hex digits>"
+
 # Seconds between printer status checks while idle (0 = only before each job).
 status_interval_secs = 60
 

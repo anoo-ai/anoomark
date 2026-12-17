@@ -21,16 +21,22 @@ struct Args {
     #[arg(short, long, default_value = "agent.toml")]
     config: PathBuf,
 
-    /// Windows service management subcommands.
-    #[cfg(windows)]
+    /// Subcommands; without one the agent runs in the foreground.
     #[command(subcommand)]
     command: Option<Command>,
 }
 
-#[cfg(windows)]
 #[derive(clap::Subcommand)]
 enum Command {
+    /// Print a new random API token and the `[[users]]` entry for it.
+    /// Give the token to the user; only its SHA-256 goes in the config.
+    NewToken {
+        /// User name for the printed config entry.
+        #[arg(long, default_value = "name")]
+        user: String,
+    },
     /// Windows service operations.
+    #[cfg(windows)]
     Service {
         /// Subcommand action to perform.
         #[command(subcommand)]
@@ -89,10 +95,10 @@ pub async fn serve(
         None => std::env::var(&config.auth_secret_env).ok(),
     }
     .filter(|s| !s.is_empty());
-    if secret.is_none() {
+    if secret.is_none() && config.users.is_empty() {
         anyhow::ensure!(
             config.listen.ip().is_loopback(),
-            "refusing to listen on {} without an API secret: set the {} environment variable",
+            "refusing to listen on {} without [[users]] or an API secret: add users (anoomark-agent new-token) or set the {} environment variable",
             config.listen,
             config.auth_secret_env
         );
@@ -158,13 +164,32 @@ fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args = Args::parse();
 
-    #[cfg(windows)]
-    if let Some(Command::Service { action }) = args.command {
-        return match action {
-            ServiceAction::Install { name, config } => service::install(&name, &config),
-            ServiceAction::Uninstall { name } => service::uninstall(&name),
-            ServiceAction::Run { name, config } => service::run(&name, config),
-        };
+    match args.command {
+        Some(Command::NewToken { user }) => {
+            let (token, hash) = anoomark_agent::users::new_token();
+            println!(
+                "token (give this to {user}, it is shown only once):
+  {token}
+"
+            );
+            println!(
+                "config entry:
+[[users]]
+name = {user:?}
+roles = [\"print\"]
+token_sha256 = \"{hash}\""
+            );
+            return Ok(());
+        }
+        #[cfg(windows)]
+        Some(Command::Service { action }) => {
+            return match action {
+                ServiceAction::Install { name, config } => service::install(&name, &config),
+                ServiceAction::Uninstall { name } => service::uninstall(&name),
+                ServiceAction::Run { name, config } => service::run(&name, config),
+            };
+        }
+        None => {}
     }
 
     tracing_subscriber::fmt()
