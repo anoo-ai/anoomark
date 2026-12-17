@@ -128,6 +128,12 @@ impl Orient {
     }
 }
 
+/// Most rectangles a preview draws; beyond this it stops with a warning.
+const MAX_SHAPES: usize = 500_000;
+/// Largest `^GF` graphic drawn in a preview (16 Mpixel; a whole 4×6 in
+/// label at 600 dpi is about 1.1 MiB).
+const MAX_PREVIEW_GRAPHIC: usize = 2 * 1024 * 1024;
+
 /// Commands that affect printing (speed, darkness, media) but not layout.
 const NON_VISUAL: &[&str] = &[
     "XA", "XZ", "CI", "PQ", "PR", "MD", "MN", "MT", "MM", "PO", "PM", "JM", "FX", "CC", "CT", "JA",
@@ -162,6 +168,7 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
         reverse: false,
         pending: Pending::None,
         data: None,
+        truncated: false,
         default_orient: Orient::N,
         orient: Orient::N,
     };
@@ -193,6 +200,7 @@ struct State {
     reverse: bool,
     pending: Pending,
     data: Option<String>,
+    truncated: bool,
     default_orient: Orient,
     orient: Orient,
 }
@@ -339,7 +347,17 @@ impl State {
     }
 
     fn rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
-        self.label.shapes.push(Shape::Rect { x, y, w, h });
+        // Untrusted ZPL must not make the preview unbounded.
+        if self.label.shapes.len() < MAX_SHAPES {
+            self.label.shapes.push(Shape::Rect { x, y, w, h });
+        } else if !self.truncated {
+            self.truncated = true;
+            self.label.warnings.push(Warning {
+                offset: 0,
+                command: "preview".into(),
+                message: format!("preview stopped after {MAX_SHAPES} shapes"),
+            });
+        }
     }
 
     fn draw_box(&mut self, w: f64, h: f64, t: f64) {
@@ -506,6 +524,17 @@ impl State {
             return;
         };
         match gf::decode_graphic_field(total, per_row, data) {
+            Ok(bm) if bm.data.len() > MAX_PREVIEW_GRAPHIC => {
+                let (x, y) = self.origin;
+                self.label.shapes.push(Shape::Placeholder {
+                    x,
+                    y,
+                    w: (bm.bytes_per_row * 8) as f64,
+                    h: bm.rows as f64,
+                    label: "graphic too large to preview".into(),
+                });
+                self.warn(cmd, "graphic larger than 2 MiB is shown as a placeholder");
+            }
             Ok(bm) => {
                 let (x, y) = self.origin;
                 let width = bm.bytes_per_row * 8;
@@ -629,6 +658,9 @@ fn dm_escapes(field: &str, esc: char) -> (bool, Vec<u8>, Vec<String>) {
         }
         match it.next() {
             Some('1') if out.is_empty() && !gs1 => gs1 = true,
+            // Later FNC1s: the datamatrix crate cannot place FNC1 after the
+            // first codeword, so the preview uses GS (ASCII 29), which GS1
+            // readers return the same way. The printer gets real FNC1s.
             Some('1') => out.push(0x1D),
             Some(e) if e == esc => out.extend_from_slice(e.encode_utf8(&mut buf).as_bytes()),
             Some('d') | Some('D') => {
@@ -916,5 +948,24 @@ mod tests {
         let r = rects(&l);
         assert_eq!(r.last().map(|r| r.0 + r.2), Some(190.0));
         assert!(r.iter().all(|r| r.3 == 60.0));
+    }
+
+    #[test]
+    fn huge_inputs_stay_bounded() {
+        // A 3 MB graphic (all one compressed row marker) becomes a placeholder.
+        let l = render("^XA^FO0,0^GFA,3000000,3000000,1000,,^FS^XZ", 203);
+        assert_eq!(l.shapes.len(), 1);
+        assert_eq!(l.warnings.len(), 1);
+        // A checkerboard graphic under the size cap still stops at MAX_SHAPES.
+        let zpl = format!(
+            "^XA^FO0,0^GFA,2000000,2000000,1000,zzzzz5{}^FS^XZ",
+            ":".repeat(1999)
+        );
+        let l = render(&zpl, 203);
+        assert_eq!(l.shapes.len(), MAX_SHAPES);
+        assert_eq!(l.warnings.len(), 1, "{:?}", l.warnings);
+        // Non-finite numbers are ignored.
+        let l = render("^XA^PWinf^LLNaN^XZ", 203);
+        assert!(l.width.is_finite() && l.height.is_finite());
     }
 }

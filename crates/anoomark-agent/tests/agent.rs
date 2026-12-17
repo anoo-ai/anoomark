@@ -439,3 +439,86 @@ async fn printers_without_host_status_still_print() {
     let got = got.lock().unwrap().clone();
     assert_eq!(got, vec!["~HS", "^XA^FDx^FS^XZ"]);
 }
+
+#[tokio::test]
+async fn a_printer_that_goes_silent_is_held_not_printed_to() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    // A Zebra sends no ~HS reply while its head is open.
+    let head_open = Arc::new(AtomicBool::new(false));
+    let got = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (h, g) = (head_open.clone(), got.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 3];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            if &buf[..n] == b"~HS" {
+                if !h.load(Ordering::SeqCst) {
+                    let _ = s
+                        .write_all(b"\x02030,0,0,1245,000,0,0,0,000,0,0,0\x03\r\n\x02001,0,0,0,0,2,6,0,00000000,1,000\x03\r\n\x021234,0\x03\r\n")
+                        .await;
+                }
+                let mut rest = Vec::new();
+                let _ = s.read_to_end(&mut rest).await;
+                continue;
+            }
+            buf.truncate(n);
+            let _ = s.read_to_end(&mut buf).await;
+            g.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf).into_owned());
+        }
+    });
+    let mut cfg = config(dir.path(), addr);
+    cfg.printers[0].status_check = true;
+    let app = api::router(build(&cfg, Some(SECRET.into())).unwrap());
+    let wait_for = |n: usize| {
+        let got = got.clone();
+        async move {
+            for _ in 0..400 {
+                if got.lock().unwrap().len() >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    };
+    call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FD1^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    wait_for(1).await;
+    assert_eq!(got.lock().unwrap().len(), 1);
+
+    head_open.store(true, Ordering::SeqCst);
+    call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FD2^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    assert_eq!(
+        got.lock().unwrap().len(),
+        1,
+        "must not print while the printer is silent"
+    );
+    let (_, p) = call(&app, "GET", "/v1/printers", "", true).await;
+    assert_eq!(p["printers"][0]["status"]["state"], "error");
+
+    head_open.store(false, Ordering::SeqCst);
+    wait_for(2).await;
+    assert_eq!(*got.lock().unwrap(), vec!["^XA^FD1^FS^XZ", "^XA^FD2^FS^XZ"]);
+}

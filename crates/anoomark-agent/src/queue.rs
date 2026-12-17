@@ -66,7 +66,22 @@ struct PrinterSlot {
     config: PrinterConfig,
     tx: mpsc::UnboundedSender<Uuid>,
     status: Mutex<PrinterStatus>,
+    probe: Mutex<Probe>,
 }
+
+/// What the agent has learned about a printer's `~HS` support.
+#[derive(Default)]
+struct Probe {
+    /// The printer has answered `~HS` at least once.
+    answered: bool,
+    /// Silent checks in a row from a printer that has never answered.
+    silent: u32,
+}
+
+/// After this many silent checks from a printer that never answered
+/// `~HS`, stop asking (it does not support status), so jobs do not wait
+/// STATUS_TIMEOUT each.
+const SILENT_BEFORE_GIVING_UP: u32 = 3;
 
 /// Errors from [`Queue::submit`].
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +116,7 @@ impl Queue {
                         state: "unknown",
                         ..Default::default()
                     }),
+                    probe: Mutex::new(Probe::default()),
                 },
             );
             receivers.push((p.name.clone(), rx));
@@ -229,9 +245,22 @@ pub fn write_device(path: &std::path::Path, payload: &[u8]) -> std::io::Result<(
     f.flush()
 }
 
-/// Ask a network printer for its host status. `Ok(None)`: it accepted the
-/// connection but did not answer in time (no `~HS` support).
-pub async fn query_status(address: &str) -> std::io::Result<Option<HostStatus>> {
+/// A printer's answer to `~HS`.
+#[derive(Debug)]
+pub enum StatusReply {
+    /// A complete, parsed host status.
+    Status(HostStatus),
+    /// Connected, but no reply in time. Zebra printers send nothing while
+    /// in media out, ribbon out, head open, rewinder full or head
+    /// over-temperature; other devices never answer.
+    Silent,
+    /// Some bytes, but not a host status (logged, never fatal).
+    Garbled(String),
+}
+
+/// Ask a network printer for its host status. Errors are connection
+/// failures only.
+pub async fn query_status(address: &str) -> std::io::Result<StatusReply> {
     let mut s = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
@@ -251,18 +280,18 @@ pub async fn query_status(address: &str) -> std::io::Result<Option<HostStatus>> 
     })
     .await;
     let _ = s.shutdown().await;
-    match read {
-        Err(_) if buf.is_empty() => Ok(None),
-        Ok(Ok(())) | Err(_) => match parse_host_status(&buf) {
-            Ok(st) => Ok(Some(st)),
-            Err(_) if buf.is_empty() => Ok(None),
-            Err(e) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("bad ~HS reply: {e}"),
-            )),
-        },
-        Ok(Err(e)) => Err(e),
+    if let Ok(Err(e)) = read {
+        if buf.is_empty() {
+            return Err(e);
+        }
     }
+    if buf.is_empty() {
+        return Ok(StatusReply::Silent);
+    }
+    Ok(match parse_host_status(&buf) {
+        Ok(st) => StatusReply::Status(st),
+        Err(e) => StatusReply::Garbled(e.to_string()),
+    })
 }
 
 /// Outcome of a pre-print status check.
@@ -280,19 +309,49 @@ async fn check(slot: &PrinterSlot) -> Check {
     if !slot.config.status_check || address.starts_with(DEVICE_PREFIX) {
         return Check::Go;
     }
+    {
+        let p = slot.probe.lock().unwrap();
+        if !p.answered && p.silent >= SILENT_BEFORE_GIVING_UP {
+            return Check::Go;
+        }
+    }
     let result = query_status(address).await;
+    let mut probe = slot.probe.lock().unwrap();
     let mut st = slot.status.lock().unwrap();
     match result {
-        Ok(Some(hs)) if !hs.is_ready() => {
-            let problems = hs.problems();
+        Ok(StatusReply::Status(hs)) => {
+            probe.answered = true;
+            probe.silent = 0;
+            if hs.is_ready() {
+                st.state = "online";
+                st.problems.clear();
+                Check::Go
+            } else {
+                let problems = hs.problems();
+                st.state = "error";
+                st.problems = problems.clone();
+                st.last_error = Some(format!("printer reports: {}", problems.join(", ")));
+                Check::Hold(problems)
+            }
+        }
+        // A printer that has answered before and now stays silent is most
+        // likely out of paper or open: hold, do not print into it.
+        Ok(StatusReply::Silent) if probe.answered => {
+            let problems = vec!["no status reply (paper out, head open or ribbon out?)"];
             st.state = "error";
             st.problems = problems.clone();
-            st.last_error = Some(format!("printer reports: {}", problems.join(", ")));
+            st.last_error = Some(problems[0].to_string());
             Check::Hold(problems)
         }
-        Ok(_) => {
-            st.state = "online";
-            st.problems.clear();
+        Ok(StatusReply::Silent) => {
+            probe.silent += 1;
+            if probe.silent == SILENT_BEFORE_GIVING_UP {
+                tracing::info!(printer = %slot.config.name, "printer does not answer ~HS; printing without status checks");
+            }
+            Check::Go
+        }
+        Ok(StatusReply::Garbled(e)) => {
+            tracing::warn!(printer = %slot.config.name, "unexpected ~HS reply, printing anyway: {e}");
             Check::Go
         }
         Err(e) => {

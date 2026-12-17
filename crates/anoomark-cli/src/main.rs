@@ -84,8 +84,9 @@ enum Cmd {
         /// Emulated printer resolution in dots per inch.
         #[arg(long, default_value_t = 203)]
         dpi: u32,
-        /// Report a fault in answers to `~HS` status requests, to test how
-        /// the agent holds jobs: paper-out, head-open, ribbon-out or paused.
+        /// Simulate a fault, to test how the agent holds jobs. Like a Zebra
+        /// printer, the emulator does not answer `~HS` status requests in
+        /// paper-out, head-open or ribbon-out, and reports `paused`.
         #[arg(long)]
         fault: Option<Fault>,
     },
@@ -216,7 +217,12 @@ fn emulate(listen: &str, out: &std::path::Path, dpi: u32, fault: Option<Fault>) 
             }
             // Answer each ~HS status request as it arrives.
             let asked = buf.windows(3).filter(|w| w == b"~HS").count();
-            while answered < asked {
+            // Like a Zebra, stay silent in media out, ribbon out and head open.
+            let silent = matches!(
+                fault,
+                Some(Fault::PaperOut | Fault::HeadOpen | Fault::RibbonOut)
+            );
+            while answered < asked && !silent {
                 use std::io::Write;
                 let _ = conn.write_all(host_status(fault, dpi).as_bytes());
                 answered += 1;

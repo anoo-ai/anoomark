@@ -25,27 +25,11 @@ The roadmap's Stage 1 runs this whole plan before any hardware is bought, with t
 | Phase C | D365 trial | Unchanged. |
 | Phase D video | Camera on the printer | Screen-record the `printed` folder: each D365 action adds a label file and its preview within about a second. Open the SVG to show the label; scan its barcode from the screen with a phone. |
 | T7 outage | Printer off | Stop the emulator (Ctrl+C), receive two lines in D365, show `/v1/printers` `offline` with 2 queued, start the emulator again: both labels arrive in order. |
-| Paper-out hold (new) | Open the printer's head | Restart the emulator with `--fault paper-out`: `/v1/printers` shows `error: paper out`, jobs wait in the agent's spool, and they print when the emulator runs without `--fault`. |
+| Paper-out hold (new) | Open the printer's head | Restart the emulator with `--fault paper-out`. Like a real Zebra it then stops answering status requests, so `/v1/printers` shows `error` ("no status reply"), jobs wait in the agent's spool, and they print when the emulator runs without `--fault`. |
 
 Pass for Stage 1: T2 to T10 pass with the emulator, and the result is written up in [results.md](results.md) as "live D365 trial, emulated printer". T1, T11 (latency to paper) and T12 (soak on labels) wait for the printer.
 
-Ideas for the variables layout (T6, T10): turn D365's own ZPL layout into an AnooMark template with `anoomark import examples/d365/license-plate.zpl -o examples/templates/license-plate.json`. Its `$LicensePlateId# Live proof of concept: Dynamics 365 to a real Zebra printer
-
-Goal: show AnooMark working end to end on real products, not simulations. A warehouse action in a real Dynamics 365 Supply Chain Management (SCM) environment prints a real label on a real Zebra printer, through the AnooMark agent, over the public internet. We record it on video and keep the logs as evidence.
-
-Until this passes, the README and release notes keep saying "tested against simulated D365 and an emulated printer".
-
-## What the demo proves
-
-| Claim | Evidence we capture |
-|---|---|
-| D365 SCM's own external label service drives AnooMark, unchanged | D365 *External service request log* showing HTTP 200 from our URL |
-| Real hardware, not an emulator | Video of the label coming out of the Zebra; photo of the label |
-| Labels survive a printer outage | Printer switched off mid-run, D365 still gets 200, labels print in order when it comes back |
-| Small edge footprint | Agent memory and CPU while printing (`/v1/printers`, Task Manager or `ps`) |
-| Secure by default | Wrong secret gets 401; agent only listens on loopback, the tunnel is the one way in |
-
--style fields become template fields with the same names, so D365's field values bind unchanged.
+Ideas for the variables layout (T6, T10): turn D365's own ZPL layout into an AnooMark template with `anoomark import examples/d365/license-plate.zpl -o examples/templates/license-plate.json`. Its `$LicensePlateId$`-style fields become template fields with the same names, so D365's field values bind unchanged.
 
 ## Bill of materials
 

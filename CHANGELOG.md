@@ -23,6 +23,14 @@ All notable changes to this project are documented here. The format follows [Kee
 - Agent: a status page at `/` (version, printer names and state, queue depth; never addresses, errors or job data).
 - Live proof-of-concept kit: [docs/poc/live-poc.md](docs/poc/live-poc.md) (D365 SCM trial to a real Zebra printer through a Cloudflare Tunnel, test plan and demo runbook), `scripts/poc/start-poc.ps1`, `scripts/poc/smoke-test.sh` and `scripts/poc/printer-setup.zpl`.
 
+### Fixed (Stage 1 review)
+- Agent: a Zebra printer sends no `~HS` reply while out of paper, out of ribbon or with the head open. A printer that has answered before and goes silent is now held (`error`, "no status reply") instead of printed to. Printers that never answer are detected after three checks and no longer cost 2 s per job; an unexpected reply no longer marks a printer offline or uses up attempts.
+- Emulator: `--fault paper-out|head-open|ribbon-out` now stays silent to `~HS`, like a real printer.
+- Compiler: plain `data_matrix` names a `^BX` escape character that does not occur in the data, so `~` or similar in the data can no longer be read as an escape sequence.
+- Import: GS1 barcodes whose data is not valid GS1 are imported as plain barcodes with a warning instead of silently losing their separators; `^BX` escape sequences in plain Data Matrix are resolved.
+- Preview: at most 500,000 shapes and 2 MiB per `^GF` graphic (placeholder beyond), so hostile ZPL cannot exhaust memory; `:Z64:` data longer than declared is truncated like the other encodings; non-finite numbers (`inf`, `NaN`) are ignored.
+- Agent: warns at start when serving plain HTTP on a non-loopback address.
+
 ### Changed
 - `anoomark-zpl` is now licensed `MIT OR Apache-2.0` so any project can use it, and gets its own README and a robustness test (random and truncated ZPL never panics). The rest of AnooMark stays AGPL-3.0-only with a commercial option.
 - Added a `funding.json` manifest.
