@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Templates: `gs1_128` and `gs1_data_matrix` symbologies (bracketed GS1 element strings, checked with `anoomark-gs1` at compile time), `rotation` on text and barcodes, and an `image` element for logos (PNG, scaled and thresholded to a `^GF` graphic with ZPL compression). New [docs/templates.md](docs/templates.md).
+- Preview: Code 128 mode D (GS1-128 with bracketed data) and ZPL invocation codes (`>8` FNC1, subset codes, `><`).
+- `anoomark-zpl`: `code128::Input` with FNC1, `encode_input`, `from_gs1_parens`, `from_zpl_invocations`; `gf::encode_ascii_compressed` and `gf::gf_command`.
 - Preview: Data Matrix ECC 200 (`^BX`, including GS1 Data Matrix with FNC1 escapes), logos and other inline graphics (`^GF` ASCII hex with ZPL compression, `:B64:` and `:Z64:`), and rotated text and barcodes (`R`, `I`, `B` orientations and `^FW`). Data Matrix uses the `datamatrix` crate (MIT OR Apache-2.0). `Shape::Text` gains a `rotation` field.
 - Agent: USB and shared printers. A printer `address` of `device:/dev/usb/lp0` (Linux) or `device:\\localhost\ShareName` (Windows) writes raw ZPL to the device instead of TCP port 9100.
 - `anoomark-gs1` (MIT OR Apache-2.0): GS1 Application Identifiers from GS1's Syntax Dictionary, element strings, barcode data and GS1 Digital Link URIs, with conformance tests against the GS1 Digital Link standard's examples. CLI: `anoomark gs1`.

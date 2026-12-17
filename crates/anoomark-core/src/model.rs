@@ -53,6 +53,13 @@ pub enum Symbology {
     Qr,
     /// Data Matrix ECC 200 (ISO/IEC 16022).
     DataMatrix,
+    /// GS1-128: Code 128 carrying GS1 element strings. Content is bracketed
+    /// GS1 syntax, e.g. `(01){{gtin}}(10){{lot}}`; check digits are verified.
+    #[serde(rename = "gs1_128")]
+    Gs1_128,
+    /// GS1 Data Matrix: Data Matrix ECC 200 with a leading FNC1 and GS1
+    /// element strings. Content is bracketed GS1 syntax, as for `gs1_128`.
+    Gs1DataMatrix,
 }
 
 /// A drawable label element. Positions are in millimetres from the top-left.
@@ -69,6 +76,10 @@ pub enum Element {
         height_mm: f64,
         /// Text, may contain `{{field}}` placeholders.
         content: String,
+        /// Clockwise rotation in degrees: 0, 90, 180 or 270. The element's
+        /// rotated bounding box keeps its top-left corner at (x, y).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        rotation: u16,
     },
     /// A rectangle outline (or a line when one side equals the thickness).
     Box {
@@ -103,7 +114,29 @@ pub enum Element {
         human_readable: bool,
         /// Encoded data, may contain `{{field}}` placeholders.
         content: String,
+        /// Clockwise rotation in degrees: 0, 90, 180 or 270.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        rotation: u16,
     },
+    /// A logo or other picture, printed in black and white.
+    Image {
+        /// Left edge.
+        x_mm: f64,
+        /// Top edge.
+        y_mm: f64,
+        /// Printed width; the height follows the picture's aspect ratio.
+        width_mm: f64,
+        /// The picture as a base64-encoded PNG (any colour type).
+        png_base64: String,
+        /// Pixels darker than this (0–255, after flattening onto white)
+        /// print black.
+        #[serde(default = "default_threshold")]
+        threshold: u8,
+    },
+}
+
+fn default_threshold() -> u8 {
+    128
 }
 
 fn default_thickness() -> f64 {
@@ -118,6 +151,9 @@ fn default_module() -> u32 {
 fn default_true() -> bool {
     true
 }
+fn is_zero(v: &u16) -> bool {
+    *v == 0
+}
 
 impl Template {
     /// Parse a template from JSON.
@@ -131,6 +167,13 @@ impl Template {
             return Err(crate::Error::Template("label size must be positive".into()));
         }
         for el in &self.elements {
+            if let Element::Text { rotation, .. } | Element::Barcode { rotation, .. } = el {
+                if !matches!(rotation, 0 | 90 | 180 | 270) {
+                    return Err(crate::Error::Template(format!(
+                        "rotation must be 0, 90, 180 or 270, not {rotation}"
+                    )));
+                }
+            }
             for name in crate::bind::placeholders(el.content())? {
                 if !self.fields.iter().any(|f| f.name == name) {
                     return Err(crate::Error::UndeclaredField(name));
@@ -146,7 +189,7 @@ impl Element {
     pub fn content(&self) -> &str {
         match self {
             Element::Text { content, .. } | Element::Barcode { content, .. } => content,
-            Element::Box { .. } => "",
+            Element::Box { .. } | Element::Image { .. } => "",
         }
     }
 }

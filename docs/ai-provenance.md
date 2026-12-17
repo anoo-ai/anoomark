@@ -6,6 +6,8 @@ Most of AnooMark is written by the maintainers with Anthropic's Claude as a codi
 
 | Code | Drafted by | Pull request | What the maintainers changed or added |
 |---|---|---|---|
-| `crates/anoomark-zpl/src/gf.rs` (all but the `maintainer_tests` module) | Gemini 4 Neon (medium), Dec 2026 | Preview: Data Matrix, logos, rotation | License header, integration into the renderer, independent test vectors (`maintainer_tests`) including a zlib bomb check |
+| `crates/anoomark-zpl/src/gf.rs`: the decoder (`decode_graphic_field` and its `tests` module) | Gemini 4 Neon (medium), Dec 2026 | #24 Preview: Data Matrix, logos, rotation | License header, integration into the renderer, independent test vectors (`maintainer_tests`) including a zlib bomb check |
+| `crates/anoomark-zpl/src/gf.rs`: the encoder (`encode_ascii_compressed`, `gf_command`, `encoder_tests`) | Gemini 3.8 Flash (medium), Dec 2026 | GS1-128, GS1 Data Matrix, rotation and logos in templates | Removed a duplicate stub function the draft left in; independent round-trip vectors in `maintainer_tests` |
+| `crates/anoomark-zpl/src/code128.rs`: `Input`, `encode_input`, `widths`, `from_zpl_invocations`, `from_gs1_parens` and their tests (the original encoder and pattern table are maintainer-written) | Gemini 3.8 Flash (medium), Dec 2026 | GS1-128, GS1 Data Matrix, rotation and logos in templates | Independent decoder-based round-trip tests (`maintainer_tests`); integration into the previewer |
 
 Commits that include Gemini-drafted code carry an `Assisted-by: Google Gemini (Antigravity CLI)` trailer.
