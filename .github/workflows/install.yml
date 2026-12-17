@@ -1,0 +1,122 @@
+name: Install scripts
+
+# Installs the agent with scripts/install on fresh Linux and Windows runners,
+# upgrades it, and checks that a broken upgrade is rolled back.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: install.sh (systemd)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: shellcheck
+        run: shellcheck scripts/install/install.sh
+      - name: Build
+        run: cargo build --release --locked -p anoomark-agent -p anoomark-cli
+      - name: Package test archives
+        run: |
+          set -eux
+          t=x86_64-unknown-linux-musl
+          mk() { # version, agent binary
+            d="dist/anoomark-$1-$t"; mkdir -p "$d"
+            cp target/release/anoomark "$d/"; cp "$2" "$d/anoomark-agent"
+            tar -C dist -czf "dist/anoomark-$1-$t.tar.gz" "anoomark-$1-$t"
+          }
+          printf '#!/bin/sh\nexit 1\n' > broken-agent; chmod +x broken-agent
+          mk 0.0.1 target/release/anoomark-agent
+          mk 0.0.2 target/release/anoomark-agent
+          mk 0.0.3 broken-agent
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - name: First install
+        run: |
+          set -eux
+          sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.1-x86_64-unknown-linux-musl.tar.gz --sums dist/SHA256SUMS
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8080/healthz
+          systemctl is-active anoomark-agent
+          test "$(readlink /opt/anoomark/current)" = /opt/anoomark/0.0.1
+          sudo test -s /etc/anoomark/secret.txt
+          test "$(stat -c %a /etc/anoomark/secret.txt)" = 640
+      - name: Upgrade
+        run: |
+          set -eux
+          sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.2-x86_64-unknown-linux-musl.tar.gz --sums dist/SHA256SUMS
+          test "$(readlink /opt/anoomark/current)" = /opt/anoomark/0.0.2
+          curl -fs http://127.0.0.1:8080/healthz
+      - name: A broken upgrade is rolled back
+        run: |
+          set -eux
+          if sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.3-x86_64-unknown-linux-musl.tar.gz --sums dist/SHA256SUMS; then
+            echo "the broken upgrade was not detected"; exit 1
+          fi
+          test "$(readlink /opt/anoomark/current)" = /opt/anoomark/0.0.2
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8080/healthz
+      - name: A wrong checksum is refused
+        run: |
+          set -eux
+          sed 's/^./0/' dist/SHA256SUMS > bad-sums
+          if sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.2-x86_64-unknown-linux-musl.tar.gz --sums bad-sums; then
+            echo "a bad checksum was accepted"; exit 1
+          fi
+      - name: Logs
+        if: failure()
+        run: sudo journalctl -u anoomark-agent --no-pager | tail -50
+
+  windows:
+    name: install.ps1 (Windows service)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p anoomark-agent -p anoomark-cli
+      - name: Package test archives
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = 'x86_64-pc-windows-msvc'
+          function mk($v, $agent) {
+            $d = "dist\anoomark-$v-$t"; New-Item -ItemType Directory -Force $d | Out-Null
+            Copy-Item target\release\anoomark.exe $d\
+            Copy-Item $agent "$d\anoomark-agent.exe"
+            Compress-Archive -Path $d -DestinationPath "dist\anoomark-$v-$t.zip" -Force
+          }
+          mk '0.0.1' target\release\anoomark-agent.exe
+          mk '0.0.2' target\release\anoomark-agent.exe
+          # Not a service: the SCM cannot start it.
+          mk '0.0.3' target\release\anoomark.exe
+          Get-ChildItem dist\*.zip | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content dist\SHA256SUMS
+      - name: Install, upgrade, broken upgrade (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\ProgramData\AnooMark'
+          function healthy { for ($i = 0; $i -lt 20; $i++) { try { if ((Invoke-WebRequest http://127.0.0.1:8080/healthz -UseBasicParsing).StatusCode -eq 200) { return $true } } catch {}; Start-Sleep 1 }; return $false }
+          & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.1-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS
+          if (-not (healthy)) { throw 'not running after install' }
+          if ((Get-Service AnooMarkAgent).Status -ne 'Running') { throw 'service not running' }
+          $bytes = [IO.File]::ReadAllBytes("$root\agent.toml")
+          if ($bytes[0] -eq 0xEF) { throw 'agent.toml has a byte order mark' }
+          & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.2-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS
+          if (-not (healthy)) { throw 'not running after upgrade' }
+          $rolledBack = $false
+          try { & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.3-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS } catch { $rolledBack = $_.Exception.Message -match 'rolled back' }
+          if (-not $rolledBack) { throw 'the broken upgrade was not rolled back' }
+          if (-not (healthy)) { throw 'not running after rollback' }
+          Write-Host 'install, upgrade and rollback OK'
+      - name: Log
+        if: failure()
+        shell: powershell
+        run: Get-Content C:\ProgramData\AnooMark\anoomark-agent.log -Tail 50 -ErrorAction SilentlyContinue
