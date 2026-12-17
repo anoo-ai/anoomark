@@ -30,9 +30,7 @@ impl Spool {
 
     /// Persist a job atomically (write to a temp file, then rename).
     pub fn save(&self, job: &Job) -> std::io::Result<()> {
-        let tmp = self.dir.join(format!(".{}.tmp", job.id));
-        std::fs::write(&tmp, serde_json::to_vec(job)?)?;
-        std::fs::rename(tmp, self.path(job))
+        crate::fsutil::write_atomic(&self.path(job), &serde_json::to_vec(job)?)
     }
 
     /// Forget a job that has printed.

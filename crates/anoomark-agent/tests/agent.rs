@@ -871,3 +871,80 @@ async fn preview_renders_drafts_and_the_printing_version() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn open_mode_refuses_cross_site_and_rebound_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = api::router(build(&config(dir.path(), "127.0.0.1:1".into()), None).unwrap());
+    let send = |host: &'static str, ctype: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/v1/jobs")
+                .header("host", host);
+            if let Some(c) = ctype {
+                req = req.header("content-type", c);
+            }
+            app.oneshot(
+                req.body(Body::from(r#"{"printer":"DOCK-01","zpl":"^XA^XZ"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    assert_eq!(
+        send("127.0.0.1:8080", Some("application/json")).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send("localhost", Some("application/json; charset=utf-8")).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send("[::1]:8080", Some("application/json")).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send("127.0.0.1:8080", Some("text/plain")).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(send("127.0.0.1:8080", None).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send("evil.example:8080", Some("application/json")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn resumed_jobs_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    // A job spooled by an older agent: no copies, no audit record.
+    std::fs::create_dir_all(dir.path().join("spool")).unwrap();
+    let id = "6f2c1a3e-9a4b-4b39-9d55-2f1d1b8c7e10";
+    std::fs::write(
+        dir.path().join("spool").join(format!("{id}.json")),
+        format!(r#"{{"id":"{id}","printer":"DOCK-01","payload":"^XA^FDold^FS^XZ","source":"api","created_ms":1,"state":"queued","attempts":0}}"#),
+    )
+    .unwrap();
+    let got = fake_printer(listener).await;
+    let _state = build(&config(dir.path(), addr), Some(SECRET.into())).unwrap();
+    wait_for(|| got.lock().unwrap().len() == 1).await;
+    let audit = dir.path().join("audit.jsonl");
+    wait_for(|| {
+        anoomark_agent::audit::read_range(&audit, 0, 10)
+            .unwrap()
+            .len()
+            == 2
+    })
+    .await;
+    let recs = anoomark_agent::audit::read_range(&audit, 0, 10).unwrap();
+    assert_eq!(recs[0].entry.event, "job_resumed");
+    assert_eq!(recs[0].entry.job.unwrap().to_string(), id);
+    assert_eq!(recs[0].entry.copies, None, "unknown, not 1");
+    assert_eq!(recs[1].entry.event, "job_printed");
+}

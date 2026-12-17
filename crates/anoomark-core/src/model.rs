@@ -163,6 +163,11 @@ fn is_zero(v: &u16) -> bool {
     *v == 0
 }
 
+/// Largest label side, in millimetres.
+pub const MAX_LABEL_MM: f64 = 1000.0;
+/// Most elements in one template.
+pub const MAX_ELEMENTS: usize = 2000;
+
 impl Template {
     /// Parse a template from JSON.
     pub fn from_json(s: &str) -> crate::Result<Self> {
@@ -173,6 +178,18 @@ impl Template {
     pub fn validate(&self) -> crate::Result<()> {
         if !(self.width_mm > 0.0 && self.height_mm > 0.0) {
             return Err(crate::Error::Template("label size must be positive".into()));
+        }
+        // Wider than any industrial printer; also bounds preview and
+        // compile work for templates that arrive over the API.
+        if self.width_mm > MAX_LABEL_MM || self.height_mm > MAX_LABEL_MM {
+            return Err(crate::Error::Template(format!(
+                "label size must be at most {MAX_LABEL_MM} mm per side"
+            )));
+        }
+        if self.elements.len() > MAX_ELEMENTS {
+            return Err(crate::Error::Template(format!(
+                "a template may have at most {MAX_ELEMENTS} elements"
+            )));
         }
         for el in &self.elements {
             if let Element::Text { rotation, .. } | Element::Barcode { rotation, .. } = el {

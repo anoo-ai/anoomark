@@ -145,6 +145,12 @@ impl Queue {
                 tracing::warn!(job = %job.id, printer = %job.printer, "spooled job for unknown printer; leaving it in the spool");
                 continue;
             }
+            // Jobs spooled by a version without the audit log, or left by
+            // a crash, print only with a record that says so.
+            if let Err(e) = q.record("job_resumed", &job, None) {
+                tracing::error!(job = %job.id, "not resuming spooled job, the audit log refused it: {e}");
+                continue;
+            }
             tracing::info!(job = %job.id, printer = %job.printer, "resuming spooled job");
             job.state = JobState::Queued;
             q.enqueue(job);
@@ -162,10 +168,16 @@ impl Queue {
         if !self.printers.contains_key(&job.printer) {
             return Err(SubmitError::UnknownPrinter(job.printer));
         }
-        self.spool.save(&job)?;
-        // No audit record, no job: a label must never print untraced.
-        if let Err(e) = self.record("job_accepted", &job, None) {
-            let _ = self.spool.remove(&job);
+        // No audit record, no job: a label must never print untraced, so
+        // the record comes first. If the spool write then fails, a second
+        // record says the job was dropped.
+        self.record("job_accepted", &job, None)?;
+        if let Err(e) = self.spool.save(&job) {
+            let _ = self.record(
+                "job_dropped",
+                &job,
+                Some(format!("spool write failed: {e}")),
+            );
             return Err(e.into());
         }
         let id = job.id;
@@ -188,7 +200,8 @@ impl Queue {
             template: job.template.clone(),
             version: job.template_version,
             content_sha256: job.content_sha256.clone(),
-            copies: Some(job.copies),
+            // 0: a job spooled before copies were recorded.
+            copies: Some(job.copies).filter(|c| *c > 0),
             detail,
         };
         self.audit.append(entry, now_ms()).map(|_| ())

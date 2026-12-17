@@ -73,6 +73,10 @@ pub enum AuditError {
     /// An underlying filesystem or I/O error.
     #[error("audit log i/o: {0}")]
     Io(#[from] std::io::Error),
+    /// An earlier write failed and could not be taken back, so the agent
+    /// stops writing rather than build on a damaged chain.
+    #[error("audit log is out of service after a failed write: {0}")]
+    Broken(String),
     /// A corrupted, truncated, or tampered audit log entry.
     #[error("audit log line {line}: {reason}")]
     Corrupt {
@@ -97,6 +101,8 @@ struct State {
     file: File,
     /// Length of the file after the last complete record.
     len: u64,
+    /// Set when a failed write could not be rolled back.
+    broken: Option<String>,
     seq: u64,
     last_hash: String,
 }
@@ -260,13 +266,31 @@ impl AuditLog {
         }
 
         let (report, len) = scan_log(&path, true, None)?;
+        // Records cut from the end leave a shorter chain that still
+        // verifies; the head file remembers how far the chain reached.
+        if let Some((seq, hash)) = read_head(&head_path(&path))? {
+            let cut = seq > report.records || (seq == report.records && hash != report.last_hash);
+            if cut {
+                return Err(AuditError::Corrupt {
+                    line: report.records + 1,
+                    reason: format!(
+                        "log ends at record {} but it had reached record {seq}; records were removed",
+                        report.records
+                    ),
+                });
+            }
+        }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        if report.records > 0 {
+            write_head(&head_path(&path), report.records, &report.last_hash)?;
+        }
 
         Ok(AuditLog {
             path,
             state: Mutex::new(State {
                 file,
                 len,
+                broken: None,
                 seq: report.records,
                 last_hash: report.last_hash,
             }),
@@ -276,6 +300,9 @@ impl AuditLog {
     /// Appends a new record to the audit log, flushes data to disk, and returns the record.
     pub fn append(&self, entry: Entry, time_ms: u64) -> Result<Record, AuditError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(why) = &state.broken {
+            return Err(AuditError::Broken(why.clone()));
+        }
 
         let mut record = Record {
             seq: state.seq + 1,
@@ -295,14 +322,25 @@ impl AuditLog {
             .and_then(|()| state.file.sync_data());
         if let Err(e) = written {
             // Take back a partial or unsynced line so the next append does
-            // not land after garbage and break the chain for good.
-            let _ = state.file.set_len(state.len);
+            // not land after garbage, or a record of something refused
+            // stays behind. Through a separate handle: Windows refuses to
+            // truncate through one opened for appending.
+            let rolled_back = OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_len(state.len).and_then(|()| f.sync_all()));
+            if let Err(r) = rolled_back {
+                state.broken = Some(format!("{e}; rollback failed: {r}"));
+            }
             return Err(e.into());
         }
 
         state.len += line.len() as u64;
         state.seq = record.seq;
         state.last_hash = record.hash.clone();
+        if let Err(e) = write_head(&head_path(&self.path), record.seq, &record.hash) {
+            tracing::warn!("could not update the audit head file: {e}");
+        }
 
         Ok(record)
     }
@@ -340,6 +378,40 @@ impl AuditLog {
         }
         Ok(report)
     }
+}
+
+/// The file next to the log that holds the last record's seq and hash.
+pub fn head_path(log: &Path) -> PathBuf {
+    let mut os = log.as_os_str().to_os_string();
+    os.push(".head");
+    PathBuf::from(os)
+}
+
+fn read_head(path: &Path) -> Result<Option<(u64, String)>, AuditError> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut parts = text.split_whitespace();
+    match (parts.next().and_then(|s| s.parse().ok()), parts.next()) {
+        (Some(seq), Some(hash)) => Ok(Some((seq, hash.to_string()))),
+        _ => Err(AuditError::Corrupt {
+            line: 0,
+            reason: format!("unreadable head file {}", path.display()),
+        }),
+    }
+}
+
+fn write_head(path: &Path, seq: u64, hash: &str) -> io::Result<()> {
+    crate::fsutil::write_atomic(
+        path,
+        format!(
+            "{seq} {hash}
+"
+        )
+        .as_bytes(),
+    )
 }
 
 /// Verifies the full hash chain and sequence integrity of an audit log file.
@@ -671,6 +743,34 @@ mod tests {
         // what it wrote shows the loss.
         assert_eq!(verify(&path).unwrap().records, 2);
         assert_eq!(corrupt_line(log.check()), 3);
+    }
+
+    #[test]
+    fn records_cut_while_the_agent_was_down_are_caught_at_open() {
+        let dir = TempDir::new();
+        let path = dir.file("audit.jsonl");
+        drop(three(&path));
+        let content = fs::read_to_string(&path).unwrap();
+        let first_two: String = content
+            .lines()
+            .take(2)
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        fs::write(&path, first_two).unwrap();
+        match AuditLog::open(&path) {
+            Err(AuditError::Corrupt { line: 3, reason }) => assert!(reason.contains("removed")),
+            other => panic!("expected the cut to be caught, got {other:?}"),
+        }
+        // A crash after a record was written but before the head was
+        // updated is not a cut.
+        fs::write(&path, &content).unwrap();
+        write_head(&head_path(&path), 2, "whatever").unwrap();
+        assert_eq!(AuditLog::open(&path).unwrap().last().0, 3);
     }
 
     #[test]
