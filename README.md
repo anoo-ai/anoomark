@@ -86,9 +86,9 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Field binding with required/default/length/numeric validation | ✅ |
 | Compile to ZPL II with safe escaping of field data (`^FH`) | ✅ |
 | ZPL parser (incl. `^CC`/`^CT` prefix changes) | ✅ |
-| SVG preview: text, boxes, lines, Code 128, QR | ✅ |
+| SVG preview: text, boxes, lines, Code 128, QR, Data Matrix (incl. GS1), logos (`^GF`), rotated fields | ✅ |
 | Code 128 encoder with automatic subset B/C switching | ✅ |
-| Data Matrix, rotation, text blocks, stored graphics in preview | 🔜 |
+| Text blocks and stored graphics (`^XG`) in preview | 🔜 |
 | Core crates build for `wasm32-unknown-unknown` (browser designer, ERP extensions) | ✅ |
 | Edge agent: HTTP API, durable spool, in-order delivery with retry, printer status | ✅ |
 | Printer emulator for tests and demos | ✅ |

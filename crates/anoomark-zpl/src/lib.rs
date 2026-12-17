@@ -20,6 +20,7 @@
 //! ```
 
 pub mod code128;
+pub mod gf;
 mod parse;
 mod render;
 mod svg;

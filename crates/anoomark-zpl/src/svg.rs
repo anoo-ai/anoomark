@@ -33,7 +33,14 @@ impl Label {
                 Shape::Rect { x, y, w, h } => {
                     let _ = writeln!(s, r#"<rect x="{x}" y="{y}" width="{w}" height="{h}"/>"#);
                 }
-                Shape::Text { x, y, h, w, text } => {
+                Shape::Text {
+                    x,
+                    y,
+                    h,
+                    w,
+                    text,
+                    rotation,
+                } => {
                     // Font 0 is a condensed sans; approximate with a system sans.
                     let stretch = if *w > 0.0 {
                         format!(
@@ -43,10 +50,20 @@ impl Label {
                     } else {
                         String::new()
                     };
+                    // Rotated text is drawn at the local origin, then turned.
+                    let (tx, ty, turn) = if *rotation == 0 {
+                        (*x, *y, String::new())
+                    } else {
+                        (
+                            0.0,
+                            0.0,
+                            format!(r#" transform="translate({x} {y}) rotate({rotation})""#),
+                        )
+                    };
                     let _ = writeln!(
                         s,
-                        r#"<text xml:space="preserve" x="{x}" y="{}" font-family="Arial Narrow, Roboto Condensed, Helvetica, sans-serif" font-weight="bold" font-size="{h}"{stretch}>{}</text>"#,
-                        y + h * 0.85,
+                        r#"<text xml:space="preserve"{turn} x="{tx}" y="{}" font-family="Arial Narrow, Roboto Condensed, Helvetica, sans-serif" font-weight="bold" font-size="{h}"{stretch}>{}</text>"#,
+                        ty + h * 0.85,
                         esc(text)
                     );
                 }
