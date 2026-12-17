@@ -44,9 +44,10 @@ fn orientation(rotation: u16) -> char {
     }
 }
 
-/// Parse and check GS1 element strings (check digits, AI formats, pairings).
+/// Parse and check one symbol's GS1 element strings (check digits, AI
+/// formats). Pairing rules are checked across the whole label.
 fn gs1(value: &str) -> Result<anoomark_gs1::Message> {
-    let msg = anoomark_gs1::Message::parse(value)
+    let msg = anoomark_gs1::Message::parse_unpaired(value)
         .map_err(|e| crate::Error::Template(format!("GS1 data `{value}`: {e}")))?;
     if msg.elements().iter().any(|e| e.value.contains(['(', ')'])) {
         return Err(crate::Error::Template(
@@ -65,11 +66,34 @@ fn field_data(out: &mut String, prefix: &str, data: &str) {
 }
 
 impl Template {
+    /// GS1 pairing rules (e.g. "(37) requires (00) with (02)") apply to the
+    /// label as a whole: a GS1 logistic label carries (00) in one barcode
+    /// and (02)/(37) in another.
+    fn check_gs1_pairings(&self, values: &crate::Data) -> Result<()> {
+        let mut msgs = Vec::new();
+        for el in &self.elements {
+            if let Element::Barcode {
+                symbology: Symbology::Gs1_128 | Symbology::Gs1DataMatrix,
+                content,
+                ..
+            } = el
+            {
+                msgs.push(gs1(&render(content, values)?)?);
+            }
+        }
+        if !msgs.is_empty() {
+            anoomark_gs1::Message::combine(&msgs)
+                .map_err(|e| crate::Error::Template(format!("GS1 data on this label: {e}")))?;
+        }
+        Ok(())
+    }
+
     /// Bind `data` and compile the template to a ZPL II label for a printer
     /// of the given resolution in dots per inch (e.g. 203, 300, 600).
     pub fn compile_zpl(&self, data: &Data, dpi: u32) -> Result<String> {
         self.validate()?;
         let values = bind(&self.fields, data)?;
+        self.check_gs1_pairings(&values)?;
         let d = |mm: f64| dots(mm, dpi);
 
         let mut z = String::new();
@@ -143,6 +167,30 @@ impl Template {
                             let data = msg.to_barcode_data().replace(anoomark_gs1::GS, "|1");
                             let _ = write!(z, "^BX{o},{m},200,,,,|");
                             field_data(&mut z, "|1", &data);
+                        }
+                        Symbology::Ean13 | Symbology::UpcA | Symbology::Ean8 => {
+                            let digits: String =
+                                value.chars().filter(|c| !c.is_whitespace()).collect();
+                            let sym = match symbology {
+                                Symbology::Ean13 => anoomark_zpl::ean::ean13(&digits),
+                                Symbology::UpcA => anoomark_zpl::ean::upc_a(&digits),
+                                _ => anoomark_zpl::ean::ean8(&digits),
+                            }
+                            .map_err(|e| {
+                                crate::Error::Template(format!("barcode `{value}`: {e}"))
+                            })?;
+                            // The printer adds the check digit itself.
+                            let body = &sym.digits[..sym.digits.len() - 1];
+                            let (cmd, extra) = match symbology {
+                                Symbology::Ean13 => ("BE", ""),
+                                Symbology::UpcA => ("BU", ",Y"),
+                                _ => ("B8", ""),
+                            };
+                            let _ = write!(
+                                z,
+                                "^BY{m}^{cmd}{o},{},{hr},N{extra}^FD{body}^FS",
+                                d(*height_mm).max(1)
+                            );
                         }
                         Symbology::Qr => {
                             // Model 2, magnification m; "QA," = error level Q, automatic input mode.
@@ -295,5 +343,34 @@ mod tests {
             .collect();
         assert_eq!(rects.len(), 16);
         assert!(rects.iter().all(|r| *r == (0.0, 16.0)), "{rects:?}");
+    }
+
+    #[test]
+    fn retail_barcodes() {
+        let el = |sym: &str, v: &str| {
+            format!(
+                r#"{{"type":"barcode","symbology":"{sym}","x_mm":0,"y_mm":0,"height_mm":10,"content":"{v}"}}"#
+            )
+        };
+        let z = one(&el("ean13", "4006381333931"), &[]).unwrap();
+        assert!(z.contains("^BY2^BEN,80,Y,N^FD400638133393^FS"), "{z}");
+        let z = one(&el("upc_a", "03600029145"), &[]).unwrap();
+        assert!(z.contains("^BUN,80,Y,N,Y^FD03600029145^FS"), "{z}");
+        let z = one(&el("ean8", "96385074"), &[]).unwrap();
+        assert!(z.contains("^B8N,80,Y,N^FD9638507^FS"), "{z}");
+        assert!(one(&el("ean13", "4006381333932"), &[]).is_err());
+        // What the compiler emits, the previewer draws without warnings.
+        let z = one(&el("ean13", "400638133393"), &[]).unwrap();
+        assert!(anoomark_zpl::render(&z, 203).warnings.is_empty());
+    }
+
+    #[test]
+    fn gs1_pairings_apply_across_the_label() {
+        let two = r#"{"type":"barcode","symbology":"gs1_128","x_mm":0,"y_mm":0,"content":"(02){{gtin}}(37){{lot}}"},
+            {"type":"barcode","symbology":"gs1_128","x_mm":0,"y_mm":15,"content":"(00)106141411234567897"}"#;
+        assert!(one(two, &[("gtin", "10614141000415"), ("lot", "40")]).is_ok());
+        let alone = r#"{"type":"barcode","symbology":"gs1_128","x_mm":0,"y_mm":0,"content":"(02){{gtin}}(37){{lot}}"}"#;
+        let err = one(alone, &[("gtin", "10614141000415"), ("lot", "40")]).unwrap_err();
+        assert!(err.to_string().contains("(37) requires"), "{err}");
     }
 }

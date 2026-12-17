@@ -1,0 +1,87 @@
+{
+  "name": "Chemical label with a hazard pictogram (logo image), 4x4 in",
+  "width_mm": 101.6,
+  "height_mm": 101.6,
+  "fields": [
+    {
+      "name": "product",
+      "required": true
+    },
+    {
+      "name": "signal_word",
+      "required": true
+    },
+    {
+      "name": "hazard",
+      "required": true
+    },
+    {
+      "name": "precaution",
+      "required": true
+    },
+    {
+      "name": "supplier",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 2,
+      "width_mm": 97.6,
+      "height_mm": 97.6,
+      "thickness_mm": 0.5
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 5,
+      "height_mm": 5,
+      "content": "{{product}}"
+    },
+    {
+      "type": "image",
+      "x_mm": 5,
+      "y_mm": 14,
+      "width_mm": 25,
+      "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAAAAACupDjxAAADA0lEQVR42uWd0U7DMBAE5/9/OkiIN1pin2ejBfpM3BFtnLv13par/MW/A6R9PagGBJsQn88lJMCnEpLgMwmJ8ImEZPg8QkJ8GiEpPouQGJ9ESI7PISTIpxCi7y8yITafvR+i88mE+HwuIQE+lZAEn0lIhE8kJMPnERLi0whJ8VmExPgkQnJ8DiFBPoWQJJ9BSJRPICTLd05ImO+YkDTfKSFxvkNC8nxnhDzAd0TIE3wnhDzCd3Alz/Ad/O8f09eGV6O9w62oMLy/MvWpV8GifUILssxoD83Uz16NjfYNXxK2Bs/JTH3vdQFoO8SiNLhdC2X6D69PQdthl8XVzXo30x95nRQW385BzlZPk+nfvF6PS1uJ6R8fAI77S68b1b4ru4eJy3dUpv/1+mVtv9o/jl3c1zP9udfRa8/MyYH2UnWR0Q88zUGr22aWgIUaN6NveKqI1jtMTRW3nVZGf/F0G61/ndtSbs6DMvqQpyzhqTw4l94ASvqVp33hKY1YF/8AqOlrnjqHp3bjXf4GUNT/PP0Qi+/cnvfGn2HxCf7Bl9dj8RkGx5ceHItPcWC+WAGLz7GIvvBZWXySh/XbGlya+wF/mS9AyT9CYJ1PQMuBQ2KhX/Ef7P8O9t/F/ftg/5Ok/1ncX83014P9FXV/T9Lf1fX3xf3KQr82069u9euD/Qprv0bdr/L3n5OkJkkH7+Kd1WX4rqgPX+ATz4szfFd2UuCcT/QsZPiu8CzD+cqebybDd+nTFrh8ondrI2fB9G4N3Vvep4J4v0XmnP6CA3PksdVctp6/ZQ0wsysMfN6a09urfFcAc0703VkIbx7C674yfN48yT1gep7kTgG4A8xP5GzMtIsz795sV4bPnKvLZAaY02eRTAN1tjORuaDPx3l63hSwfr64f0K7f8a9PyWgP2ehP6miP+ujPy2lP2+mP7GnP/OoPzWqP3erP7msP/utPz2vP3+wP8GxPwOzP0W0P4e1P8m2Pwu4P025P4+6P9G7PxO9P1W+P5e//5cN+n8bQn99ABVEg+F7emnvAAAAAElFTkSuQmCC"
+    },
+    {
+      "type": "text",
+      "x_mm": 35,
+      "y_mm": 16,
+      "height_mm": 6,
+      "content": "{{signal_word}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 35,
+      "y_mm": 25,
+      "height_mm": 3,
+      "content": "{{hazard}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 45,
+      "height_mm": 3,
+      "content": "{{precaution}}"
+    },
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 85,
+      "width_mm": 97.6,
+      "height_mm": 0.4,
+      "thickness_mm": 0.4
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 88,
+      "height_mm": 3,
+      "content": "{{supplier}}"
+    }
+  ]
+}

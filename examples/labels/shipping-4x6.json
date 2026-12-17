@@ -1,0 +1,132 @@
+{
+  "name": "Generic 4x6 shipping label (not a carrier format)",
+  "width_mm": 101.6,
+  "height_mm": 152.4,
+  "fields": [
+    {
+      "name": "ship_to_name",
+      "required": true
+    },
+    {
+      "name": "ship_to_street",
+      "required": true
+    },
+    {
+      "name": "ship_to_city",
+      "required": true
+    },
+    {
+      "name": "order",
+      "required": true
+    },
+    {
+      "name": "tracking",
+      "required": true
+    },
+    {
+      "name": "weight",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 2,
+      "width_mm": 97.6,
+      "height_mm": 148.4,
+      "thickness_mm": 0.5
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 5,
+      "height_mm": 3,
+      "content": "SHIP TO"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 10,
+      "height_mm": 6,
+      "content": "{{ship_to_name}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 18,
+      "height_mm": 4,
+      "content": "{{ship_to_street}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 24,
+      "height_mm": 4,
+      "content": "{{ship_to_city}}"
+    },
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 32,
+      "width_mm": 97.6,
+      "height_mm": 0.4,
+      "thickness_mm": 0.4
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 36,
+      "height_mm": 3.5,
+      "content": "ORDER {{order}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 60,
+      "y_mm": 36,
+      "height_mm": 3.5,
+      "content": "{{weight}}"
+    },
+    {
+      "type": "barcode",
+      "symbology": "code128",
+      "x_mm": 8,
+      "y_mm": 45,
+      "content": "{{order}}",
+      "height_mm": 16,
+      "module_dots": 3
+    },
+    {
+      "type": "box",
+      "x_mm": 2,
+      "y_mm": 72,
+      "width_mm": 97.6,
+      "height_mm": 0.4,
+      "thickness_mm": 0.4
+    },
+    {
+      "type": "text",
+      "x_mm": 5,
+      "y_mm": 75,
+      "height_mm": 3.5,
+      "content": "TRACKING"
+    },
+    {
+      "type": "barcode",
+      "symbology": "code128",
+      "x_mm": 8,
+      "y_mm": 82,
+      "content": "{{tracking}}",
+      "height_mm": 30,
+      "module_dots": 3
+    },
+    {
+      "type": "barcode",
+      "symbology": "data_matrix",
+      "x_mm": 75,
+      "y_mm": 120,
+      "content": "{{tracking}}|{{order}}",
+      "module_dots": 5
+    }
+  ]
+}

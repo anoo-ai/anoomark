@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- [Real-world label set](examples/labels): ten formats (GS1 pallet SSCC and carton, medical device UDI, pharmaceutical unit, battery passport QR, chemical label with pictogram, warehouse location, retail shelf, asset tag, shipping), compiled at 203/300/600 dpi and previewed without warnings in CI. `scripts/labels.sh` regenerates them.
+- EAN-13, UPC-A and EAN-8: template symbologies `ean13`, `upc_a`, `ean8` (check digits verified) and preview of `^BE`, `^BU`, `^B8`. Encoder in `anoomark_zpl::ean`.
+- GS1 pairing rules (e.g. (37) needs (00) with (02)) are checked across all GS1 barcodes on a label, as on a GS1 logistic label. `anoomark-gs1`: `Message::parse_unpaired` and `Message::combine`.
 - Agent: printer status over ZPL `~HS`. Before each job and every `status_interval_secs` while idle, the agent asks the printer for its status; while it reports paper out, head open, ribbon out, paused or similar, jobs wait in the agent's spool instead of the printer's memory, and these holds do not count toward `max_attempts`. `/v1/printers` and the status page show `error` with the problems. Printers that do not answer are printed to as before; `status_check = false` turns it off. The emulator answers `~HS` and can fake a fault (`anoomark emulate --fault paper-out`). Parser in `anoomark_zpl::status`.
 - Agent: HTTPS with `[tls] cert`/`key` (rustls, ring provider) and `auth_secret_file`.
 - Agent: runs as a Windows service (`anoomark-agent service install|uninstall`), automatic delayed start, restarts on failure, logs next to its config. See [docs/windows-service.md](docs/windows-service.md).

@@ -86,7 +86,8 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Capability | Status |
 |---|---|
 | Declarative JSON templates in millimetres, resolution-independent ([format](docs/templates.md)) | ✅ |
-| Templates: Code 128, GS1-128 and GS1 Data Matrix with check-digit validation, QR, Data Matrix, logos (PNG), rotation | ✅ |
+| Templates: Code 128, GS1-128 and GS1 Data Matrix with check-digit and pairing validation, EAN-13, UPC-A, EAN-8, QR, Data Matrix, logos (PNG), rotation | ✅ |
+| [Real-world label set](examples/labels): 10 formats (GS1 pallet and carton, UDI, pharma, battery passport, chemical, retail, shipping, asset, location), tested at 203/300/600 dpi | ✅ |
 | Field binding with required/default/length/numeric validation | ✅ |
 | Compile to ZPL II with safe escaping of field data (`^FH`) | ✅ |
 | ZPL parser (incl. `^CC`/`^CT` prefix changes) | ✅ |

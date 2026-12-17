@@ -1,0 +1,67 @@
+{
+  "name": "Pharmaceutical unit label (DSCSA product identifier), 2x1 in",
+  "width_mm": 50.8,
+  "height_mm": 25.4,
+  "fields": [
+    {
+      "name": "product",
+      "required": true
+    },
+    {
+      "name": "ndc_gtin",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "serial",
+      "required": true
+    },
+    {
+      "name": "expiry",
+      "required": true,
+      "numeric": true
+    },
+    {
+      "name": "lot",
+      "required": true
+    }
+  ],
+  "elements": [
+    {
+      "type": "text",
+      "x_mm": 2,
+      "y_mm": 2,
+      "height_mm": 2.6,
+      "content": "{{product}}"
+    },
+    {
+      "type": "barcode",
+      "symbology": "gs1_data_matrix",
+      "x_mm": 2,
+      "y_mm": 7,
+      "content": "(01){{ndc_gtin}}(21){{serial}}(17){{expiry}}(10){{lot}}",
+      "module_dots": 3
+    },
+    {
+      "type": "text",
+      "x_mm": 18,
+      "y_mm": 8,
+      "height_mm": 2.1,
+      "content": "GTIN {{ndc_gtin}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 18,
+      "y_mm": 12,
+      "height_mm": 2.1,
+      "content": "SN {{serial}}"
+    },
+    {
+      "type": "text",
+      "x_mm": 18,
+      "y_mm": 16,
+      "height_mm": 2.1,
+      "content": "EXP {{expiry}}  LOT {{lot}}"
+    }
+  ]
+}

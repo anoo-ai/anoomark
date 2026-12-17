@@ -33,6 +33,7 @@ enum Pending {
     None,
     Code128 { h: f64, hr: bool, gs1: bool },
     Qr { mag: u32 },
+    Retail { sym: Symbology, h: f64, hr: bool },
     DataMatrix { mag: u32, esc: char },
 }
 
@@ -158,6 +159,20 @@ impl State {
                     h: n(1).unwrap_or(self.bar_h),
                     hr: a.get(2).is_none_or(|v| *v != "N"),
                     gs1: mode == "D",
+                };
+            }
+            "BE" | "BU" | "B8" => {
+                let a = cmd.args();
+                self.orient =
+                    orient(a.first().and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+                self.pending = Pending::Retail {
+                    sym: match cmd.name.as_str() {
+                        "BE" => Symbology::Ean13,
+                        "BU" => Symbology::UpcA,
+                        _ => Symbology::Ean8,
+                    },
+                    h: n(1).unwrap_or(self.bar_h),
+                    hr: a.get(2).is_none_or(|v| *v != "N"),
                 };
             }
             "BQ" => {
@@ -385,6 +400,21 @@ impl State {
                     x_mm,
                     y_mm: self.mm(y.max(0.0)),
                     symbology,
+                    height_mm: self.mm(h),
+                    module_dots,
+                    human_readable: hr,
+                    content,
+                    rotation,
+                }
+            }
+            Pending::Retail { sym, h, hr } => {
+                if self.baseline && rotation == 0 {
+                    y -= h;
+                }
+                Element::Barcode {
+                    x_mm,
+                    y_mm: self.mm(y.max(0.0)),
+                    symbology: sym,
                     height_mm: self.mm(h),
                     module_dots,
                     human_readable: hr,
@@ -635,6 +665,19 @@ mod tests {
         let _ = import_zpl(zpl, 203, "f");
         let imp = import_zpl("^XA^FO0,0^FH_^FD_+1_é1x^FS^XZ", 203, "f");
         assert_eq!(imp.template.elements[0].content(), "_+1_é1x");
+    }
+
+    #[test]
+    fn retail_barcodes_import() {
+        let zpl = "^XA^BY2^FO10,10^BEN,80,Y,N^FD400638133393^FS^FO10,120^BUN,80,Y,N,Y^FD03600029145^FS^XZ";
+        let imp = import_zpl(zpl, 203, "r");
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        let z = imp.template.compile_zpl(&Data::new(), 203).unwrap();
+        assert!(
+            z.contains("^FO10,10^BY2^BEN,80,Y,N^FD400638133393^FS"),
+            "{z}"
+        );
+        assert!(z.contains("^BUN,80,Y,N,Y^FD03600029145^FS"), "{z}");
     }
 
     #[test]

@@ -60,6 +60,14 @@ pub enum Symbology {
     /// GS1 Data Matrix: Data Matrix ECC 200 with a leading FNC1 and GS1
     /// element strings. Content is bracketed GS1 syntax, as for `gs1_128`.
     Gs1DataMatrix,
+    /// EAN-13 (retail products outside North America): 12 digits, or 13
+    /// with a check digit that is verified.
+    Ean13,
+    /// UPC-A (retail products in North America): 11 digits, or 12 with a
+    /// verified check digit.
+    UpcA,
+    /// EAN-8 (small retail packs): 7 digits, or 8 with a verified check digit.
+    Ean8,
 }
 
 /// A drawable label element. Positions are in millimetres from the top-left.
