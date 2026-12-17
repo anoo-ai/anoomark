@@ -256,11 +256,14 @@ impl State {
         let mut bytes = Vec::with_capacity(raw.len());
         let mut i = 0;
         let b = raw.as_bytes();
+        let mut ind_buf = [0u8; 4];
+        let ind_bytes = ind.encode_utf8(&mut ind_buf).as_bytes();
         while i < b.len() {
-            if raw[i..].starts_with(ind) {
-                if let Some(v) = raw
-                    .get(i + ind.len_utf8()..i + ind.len_utf8() + 2)
-                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+            if b[i..].starts_with(ind_bytes) {
+                if let Some(v) = b
+                    .get(i + ind_bytes.len()..i + ind_bytes.len() + 2)
+                    .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+                    .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
                 {
                     bytes.push(v);
                     i += ind.len_utf8() + 2;
@@ -623,6 +626,15 @@ mod tests {
             z.contains("^FDWarehouse: 24^FS") && z.contains("^FDQA,LP0001^FS"),
             "{z}"
         );
+    }
+
+    #[test]
+    fn fuzz_regressions() {
+        // Multi-byte text after a ^FH field indicator (found by fuzzing).
+        let zpl = include_str!("../../../fuzz/seeds/zpl_import/regression-multibyte-fh.zpl");
+        let _ = import_zpl(zpl, 203, "f");
+        let imp = import_zpl("^XA^FO0,0^FH_^FD_+1_é1x^FS^XZ", 203, "f");
+        assert_eq!(imp.template.elements[0].content(), "_+1_é1x");
     }
 
     #[test]
