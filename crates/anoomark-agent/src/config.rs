@@ -47,6 +47,15 @@ pub struct Config {
     /// with `GET /v1/audit/verify`.
     #[serde(default = "default_audit_file")]
     pub audit_file: PathBuf,
+    /// Directory of versioned templates with approvals, managed through
+    /// `/v1/templates`. Never edit it by hand.
+    #[serde(default = "default_template_store")]
+    pub template_store: PathBuf,
+    /// API users, each with roles and the SHA-256 of their token. With
+    /// users configured, every request is made as a named user, which the
+    /// audit log records and the four-eyes approval rule needs.
+    #[serde(default)]
+    pub users: Vec<crate::users::UserConfig>,
     /// Printers this agent drives.
     #[serde(default)]
     pub printers: Vec<PrinterConfig>,
@@ -88,6 +97,9 @@ fn default_listen() -> SocketAddr {
 }
 fn default_spool() -> PathBuf {
     PathBuf::from("spool")
+}
+fn default_template_store() -> PathBuf {
+    PathBuf::from("template-store")
 }
 fn default_audit_file() -> PathBuf {
     PathBuf::from("audit.jsonl")

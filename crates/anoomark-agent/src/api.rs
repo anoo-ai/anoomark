@@ -11,11 +11,18 @@
 //! | POST | `/v1/jobs` | submit ZPL or a template + data |
 //! | GET | `/v1/jobs/{id}` | job status |
 //! | POST | `/v1/connectors/d365/print` | D365 external label service endpoint |
-//! | GET | `/v1/audit` | audit records, `?after=<seq>&limit=<n>` |
-//! | GET | `/v1/audit/verify` | check the audit log's hash chain |
+//! | GET | `/v1/audit` | audit records, `?after=<seq>&limit=<n>` (role `audit`) |
+//! | GET | `/v1/audit/verify` | check the audit log's hash chain (role `audit`) |
+//! | GET | `/v1/me` | the calling user and their roles |
+//! | GET | `/v1/templates` | templates and their approved version |
+//! | GET | `/v1/templates/{name}` | a template's versions |
+//! | GET | `/v1/templates/{name}/versions/{v}` | one version's JSON and approval record |
+//! | POST | `/v1/templates/{name}/versions` | new draft, body is the template JSON, `?note=` (role `edit`) |
+//! | POST | `/v1/templates/{name}/versions/{v}/approve` | approve a draft, `{"note": ...}` (role `approve`, not its author) |
+//! | POST | `/v1/templates/{name}/versions/{v}/reject` | reject a draft (role `approve`, or its author) |
 //!
-//! Every `/v1` route requires `Authorization: Bearer <secret>` when a secret
-//! is configured.
+//! Every `/v1` route requires `Authorization: Bearer <token>` once users or
+//! a shared secret are configured. See [`crate::users`] for roles.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -33,8 +40,12 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::audit::Entry;
 use crate::job::{now_ms, Job, JobState, Source};
 use crate::queue::{Queue, SubmitError};
+use crate::store::{StoreError, TemplateStore};
+use crate::users::{Role, User, Users};
+use axum::Extension;
 
 /// Largest accepted request body. D365 batches several labels per request.
 pub const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -45,10 +56,13 @@ pub const MAX_JOB: usize = 32 * 1024 * 1024;
 pub struct AppState {
     /// The print queue.
     pub queue: Arc<Queue>,
-    /// Templates by name.
+    /// Fixed templates from `templates_dir`, by name. Used when the
+    /// versioned store has no approved version of that name.
     pub templates: HashMap<String, Template>,
-    /// API secret, if any.
-    pub secret: Option<String>,
+    /// Versioned templates with approvals.
+    pub store: TemplateStore,
+    /// Who may call the API.
+    pub users: Users,
 }
 
 /// An API error rendered as `{"error": "..."}`.
@@ -72,34 +86,61 @@ impl From<SubmitError> for ApiError {
     }
 }
 
+impl From<StoreError> for ApiError {
+    fn from(e: StoreError) -> Self {
+        let code = match &e {
+            StoreError::InvalidName(_) | StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
+            StoreError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            StoreError::NotFound { .. } => StatusCode::NOT_FOUND,
+            StoreError::NotDraft { .. } | StoreError::Stale { .. } => StatusCode::CONFLICT,
+            StoreError::SelfApproval => StatusCode::FORBIDDEN,
+            StoreError::Tampered { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            StoreError::Io(_) => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        ApiError(code, e.to_string())
+    }
+}
+
+/// Refuse unless `user` has `role`.
+fn need(user: &User, role: Role) -> Result<(), ApiError> {
+    if user.can(role) {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            format!("user `{}` lacks the `{}` role", user.name, role_name(role)),
+        ))
+    }
+}
+
+fn role_name(r: Role) -> &'static str {
+    match r {
+        Role::Print => "print",
+        Role::Edit => "edit",
+        Role::Approve => "approve",
+        Role::Audit => "audit",
+        Role::Admin => "admin",
+    }
+}
+
 fn bad(msg: impl ToString) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.to_string())
 }
 
-/// Compare secrets without leaking length-independent timing.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-async fn auth(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
-    if let Some(secret) = &st.secret {
-        let given = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .unwrap_or("");
-        if !ct_eq(given.trim().as_bytes(), secret.as_bytes()) {
-            return ApiError(
-                StatusCode::UNAUTHORIZED,
-                "missing or invalid bearer token".into(),
-            )
-            .into_response();
-        }
-    }
+async fn auth(State(st): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let Some(user) = st.users.authenticate(given) else {
+        return ApiError(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid bearer token".into(),
+        )
+        .into_response();
+    };
+    req.extensions_mut().insert(user);
     next.run(req).await
 }
 
@@ -112,6 +153,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/connectors/d365/print", post(d365_print))
         .route("/audit", get(audit_records))
         .route("/audit/verify", get(audit_verify))
+        .route("/me", get(me))
+        .route("/templates", get(list_templates))
+        .route("/templates/{name}", get(template_versions))
+        .route("/templates/{name}/versions", post(create_draft))
+        .route(
+            "/templates/{name}/versions/{version}",
+            get(template_version),
+        )
+        .route(
+            "/templates/{name}/versions/{version}/approve",
+            post(approve_version),
+        )
+        .route(
+            "/templates/{name}/versions/{version}/reject",
+            post(reject_version),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(status_page))
@@ -229,6 +286,7 @@ fn one() -> u32 {
 impl AppState {
     fn build(
         &self,
+        user: &User,
         printer: &str,
         content: LabelContent,
         copies: u32,
@@ -243,18 +301,36 @@ impl AppState {
         if !(1..=1000).contains(&copies) {
             return Err(bad("copies must be between 1 and 1000"));
         }
-        let (zpl, template) = match content {
+        let (zpl, template, template_version) = match content {
             LabelContent::Zpl(z) => {
                 if !z.contains("^XA") && !z.contains("^xa") {
                     return Err(bad("ZPL payload has no ^XA label start"));
                 }
-                (z, None)
+                (z, None, None)
             }
             LabelContent::Template { name, variables } => {
-                let t = self.templates.get(&name).ok_or_else(|| {
-                    ApiError(StatusCode::NOT_FOUND, format!("unknown template `{name}`"))
-                })?;
-                (t.compile_zpl(&variables, cfg.dpi).map_err(bad)?, Some(name))
+                // Only an approved version prints. A fixed file template of
+                // the same name is used until the first version is approved.
+                if let Some(a) = self.store.approved(&name) {
+                    let zpl = a.template.compile_zpl(&variables, cfg.dpi).map_err(bad)?;
+                    (zpl, Some(name), Some(a.version))
+                } else if let Some(t) = self.templates.get(&name) {
+                    (
+                        t.compile_zpl(&variables, cfg.dpi).map_err(bad)?,
+                        Some(name),
+                        None,
+                    )
+                } else if self.store.versions(&name).is_some() {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        format!("template `{name}` has no approved version yet"),
+                    ));
+                } else {
+                    return Err(ApiError(
+                        StatusCode::NOT_FOUND,
+                        format!("unknown template `{name}`"),
+                    ));
+                }
             }
         };
         if zpl.len().saturating_mul(copies as usize) > MAX_JOB {
@@ -269,8 +345,8 @@ impl AppState {
             content_sha256: Some(crate::audit::sha256_hex(zpl.as_bytes())),
             payload: zpl.repeat(copies as usize),
             copies,
-            actor: None,
-            template_version: None,
+            actor: Some(user.name.clone()),
+            template_version,
             source,
             template,
             created_ms: now_ms(),
@@ -283,8 +359,10 @@ impl AppState {
 
 async fn submit_job(
     State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    need(&user, Role::Print)?;
     let r: JobRequest = serde_json::from_slice(&body).map_err(bad)?;
     let content = match (r.zpl, r.template) {
         (Some(z), None) => LabelContent::Zpl(z),
@@ -294,7 +372,7 @@ async fn submit_job(
         },
         _ => return Err(bad("give exactly one of `zpl` or `template`")),
     };
-    let job = st.build(&r.printer, content, r.copies, Source::Api)?;
+    let job = st.build(&user, &r.printer, content, r.copies, Source::Api)?;
     let id = st.queue.submit(job)?;
     Ok((
         StatusCode::ACCEPTED,
@@ -307,10 +385,12 @@ async fn submit_job(
 /// printed, so D365's short operation timeout is never hit by a slow printer.
 async fn d365_print(
     State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    need(&user, Role::Print)?;
     let req = anoomark_d365::parse_print_request(&body).map_err(bad)?;
-    let job = st.build(&req.printer, req.content, req.copies, Source::D365)?;
+    let job = st.build(&user, &req.printer, req.content, req.copies, Source::D365)?;
     let id = st.queue.submit(job)?;
     tracing::info!(job = %id, printer = %req.printer, "accepted D365 print request");
     Ok((StatusCode::OK, Json(json!({ "id": id, "state": "queued" }))))
@@ -331,8 +411,10 @@ fn hundred() -> usize {
 
 async fn audit_records(
     State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
     axum::extract::Query(q): axum::extract::Query<AuditQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    need(&user, Role::Audit)?;
     let path = st.queue.audit().path().to_path_buf();
     let limit = q.limit.clamp(1, 1000);
     let records =
@@ -343,24 +425,234 @@ async fn audit_records(
     Ok(Json(json!({ "records": records })))
 }
 
-async fn audit_verify(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+async fn audit_verify(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    need(&user, Role::Audit)?;
     let st2 = st.clone();
     let res = tokio::task::spawn_blocking(move || st2.queue.audit().check()).await;
-    match res {
+    Ok(match res {
         Ok(Ok(r)) => Json(json!({ "ok": true, "records": r.records, "last_hash": r.last_hash })),
         Ok(Err(e)) => Json(json!({ "ok": false, "error": e.to_string() })),
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    })
+}
+
+async fn me(Extension(user): Extension<User>) -> Json<User> {
+    Json(user)
+}
+
+async fn list_templates(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let mut out: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for name in st.templates.keys() {
+        out.insert(
+            name.clone(),
+            json!({ "name": name, "source": "file", "approved_version": null, "latest_version": null, "drafts": [] }),
+        );
+    }
+    for name in st.store.names() {
+        let versions = st.store.versions(&name).unwrap_or_default();
+        let approved = st.store.approved(&name).map(|a| a.version);
+        let drafts: Vec<u32> = versions
+            .iter()
+            .filter(|m| m.state == crate::store::VersionState::Draft)
+            .map(|m| m.version)
+            .collect();
+        // A store template replaces a file template of the same name once
+        // a version is approved.
+        let source = if approved.is_none() && st.templates.contains_key(&name) {
+            "file"
+        } else {
+            "store"
+        };
+        out.insert(
+            name.clone(),
+            json!({
+                "name": name, "source": source, "approved_version": approved,
+                "latest_version": versions.last().map(|m| m.version), "drafts": drafts,
+            }),
+        );
+    }
+    Json(json!({ "templates": out.into_values().collect::<Vec<_>>() }))
+}
+
+async fn template_versions(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let versions = st.store.versions(&name).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            format!("no versioned template `{name}`"),
+        )
+    })?;
+    let approved = st.store.approved(&name).map(|a| a.version);
+    Ok(Json(
+        json!({ "name": name, "approved_version": approved, "versions": versions }),
+    ))
+}
+
+async fn template_version(
+    State(st): State<Arc<AppState>>,
+    Path((name, version)): Path<(String, u32)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (meta, text) = st.store.get(&name, version).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            format!("no version {version} of `{name}`"),
+        )
+    })?;
+    let template: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(
+        json!({ "name": name, "meta": meta, "template": template }),
+    ))
+}
+
+/// Query of `POST /v1/templates/{name}/versions`.
+#[derive(Deserialize)]
+struct DraftQuery {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// Body of approve and reject.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ReviewBody {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+fn short_note(note: Option<String>) -> Result<Option<String>, ApiError> {
+    match note {
+        Some(n) if n.chars().count() > 1000 => Err(bad("note is longer than 1000 characters")),
+        Some(n) if n.trim().is_empty() => Ok(None),
+        n => Ok(n),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ct_eq;
-
-    #[test]
-    fn constant_time_eq() {
-        assert!(ct_eq(b"abc", b"abc"));
-        assert!(!ct_eq(b"abc", b"abd"));
-        assert!(!ct_eq(b"abc", b"ab"));
+impl AppState {
+    /// Audit a template event. Errors are returned so the caller can
+    /// report them; the store change itself has already happened.
+    fn audit_template(
+        &self,
+        event: &str,
+        user: &User,
+        name: &str,
+        meta: &crate::store::VersionMeta,
+        detail: Option<String>,
+    ) -> Result<(), ApiError> {
+        let entry = Entry {
+            event: event.into(),
+            actor: Some(user.name.clone()),
+            template: Some(name.into()),
+            version: Some(meta.version),
+            content_sha256: Some(meta.sha256.clone()),
+            detail,
+            ..Default::default()
+        };
+        self.queue
+            .audit()
+            .append(entry, now_ms())
+            .map(|_| ())
+            .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))
     }
+}
+
+async fn create_draft(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+    Path(name): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<DraftQuery>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    need(&user, Role::Edit)?;
+    let note = short_note(q.note)?;
+    let text = std::str::from_utf8(&body).map_err(|_| bad("template is not UTF-8"))?;
+    let st2 = st.clone();
+    let (name2, text, author, note2) = (
+        name.clone(),
+        text.to_string(),
+        user.name.clone(),
+        note.clone(),
+    );
+    let meta = tokio::task::spawn_blocking(move || {
+        st2.store
+            .create_draft(&name2, &text, &author, note2, now_ms())
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    st.audit_template("template_draft_created", &user, &name, &meta, note)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "name": name, "meta": meta })),
+    ))
+}
+
+async fn review(
+    st: Arc<AppState>,
+    user: User,
+    name: String,
+    version: u32,
+    body: Bytes,
+    approve: bool,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let b: ReviewBody = if body.is_empty() {
+        ReviewBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(bad)?
+    };
+    let note = short_note(b.note)?;
+    if approve {
+        need(&user, Role::Approve)?;
+    } else if !user.can(Role::Approve) {
+        // Authors may withdraw their own drafts.
+        let author = st.store.get(&name, version).map(|(m, _)| m.author);
+        if author.as_deref() != Some(user.name.as_str()) {
+            need(&user, Role::Approve)?;
+        }
+    }
+    let st2 = st.clone();
+    let (name2, reviewer, note2) = (name.clone(), user.name.clone(), note.clone());
+    let (meta, superseded) = tokio::task::spawn_blocking(move || {
+        if approve {
+            st2.store
+                .approve(&name2, version, &reviewer, note2, now_ms())
+        } else {
+            st2.store
+                .reject(&name2, version, &reviewer, note2, now_ms())
+                .map(|m| (m, None))
+        }
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let event = if approve {
+        "template_approved"
+    } else {
+        "template_rejected"
+    };
+    st.audit_template(event, &user, &name, &meta, note)?;
+    Ok(Json(
+        json!({ "name": name, "meta": meta, "superseded_version": superseded }),
+    ))
+}
+
+async fn approve_version(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+    Path((name, version)): Path<(String, u32)>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    review(st, user, name, version, body, true).await
+}
+
+async fn reject_version(
+    State(st): State<Arc<AppState>>,
+    Extension(user): Extension<User>,
+    Path((name, version)): Path<(String, u32)>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    review(st, user, name, version, body, false).await
 }

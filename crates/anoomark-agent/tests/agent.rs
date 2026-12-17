@@ -48,6 +48,8 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         tls: None,
         auth_secret_file: None,
         audit_file: dir.join("audit.jsonl"),
+        template_store: dir.join("template-store"),
+        users: Vec::new(),
         printers: vec![PrinterConfig {
             name: "DOCK-01".into(),
             address,
@@ -542,4 +544,243 @@ async fn a_printer_that_goes_silent_is_held_not_printed_to() {
     head_open.store(false, Ordering::SeqCst);
     wait_for(2).await;
     assert_eq!(*got.lock().unwrap(), vec!["^XA^FD1^FS^XZ", "^XA^FD2^FS^XZ"]);
+}
+
+/// A user with `roles` whose token is `token`.
+fn user(name: &str, roles: &[&str], token: &str) -> anoomark_agent::users::UserConfig {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "roles": roles,
+        "token_sha256": anoomark_agent::audit::sha256_hex(token.as_bytes()),
+    }))
+    .unwrap()
+}
+
+async fn call_as(
+    app: &axum::Router,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn template_versions_need_a_second_person_to_approve() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let got = fake_printer(listener).await;
+    let mut cfg = config(dir.path(), addr);
+    cfg.users = vec![
+        user("priya", &["edit", "approve"], "t-priya"),
+        user("sam", &["approve"], "t-sam"),
+        user("line-3", &["print"], "t-line"),
+        user("qa", &["audit"], "t-qa"),
+    ];
+    let app = api::router(build(&cfg, None).unwrap());
+    let v1 = r#"{"name":"bin","width_mm":50,"height_mm":25,"fields":[{"name":"loc","required":true}],"elements":[{"type":"text","x_mm":2,"y_mm":2,"height_mm":4,"content":"BIN {{loc}}"}]}"#;
+    let job = r#"{"printer":"DOCK-01","template":"bin","data":{"loc":"A-01"}}"#;
+
+    // Roles are enforced.
+    let (s, me) = call_as(&app, "t-line", "GET", "/v1/me", "").await;
+    assert_eq!((s, me["name"].as_str()), (StatusCode::OK, Some("line-3")));
+    let (s, _) = call_as(&app, "t-line", "POST", "/v1/templates/bin/versions", v1).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call_as(&app, "t-line", "GET", "/v1/audit", "").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call_as(&app, "t-priya", "POST", "/v1/jobs", job).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "editors do not print");
+    let (s, _) = call(&app, "GET", "/v1/templates", "", true).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "the shared secret is not set");
+
+    // Priya drafts v1; nothing prints until someone else approves it.
+    let (s, d) = call_as(
+        &app,
+        "t-priya",
+        "POST",
+        "/v1/templates/bin/versions?note=first",
+        v1,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(d["meta"]["version"], 1);
+    assert_eq!(d["meta"]["state"], "draft");
+    let (s, e) = call_as(&app, "t-line", "POST", "/v1/jobs", job).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let (s, e) = call_as(
+        &app,
+        "t-priya",
+        "POST",
+        "/v1/templates/bin/versions/1/approve",
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("four-eyes"));
+    let (s, a) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/1/approve",
+        r#"{"note":"checked against spec"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    assert_eq!(a["meta"]["reviewer"], "sam");
+
+    let (s, _) = call_as(&app, "t-line", "POST", "/v1/jobs", job).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    wait_for(|| got.lock().unwrap().len() == 1).await;
+    assert!(got.lock().unwrap()[0].contains("BIN A-01"));
+
+    // v2 is a draft: v1 keeps printing. A draft may be withdrawn by its author.
+    let v2 = v1.replace("BIN {{loc}}", "LOC {{loc}}");
+    let (s, _) = call_as(&app, "t-priya", "POST", "/v1/templates/bin/versions", &v2).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, _) = call_as(&app, "t-line", "POST", "/v1/jobs", job).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    wait_for(|| got.lock().unwrap().len() == 2).await;
+    assert!(got.lock().unwrap()[1].contains("BIN A-01"));
+    let (s, _) = call_as(
+        &app,
+        "t-line",
+        "POST",
+        "/v1/templates/bin/versions/2/reject",
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, r) = call_as(
+        &app,
+        "t-priya",
+        "POST",
+        "/v1/templates/bin/versions/2/reject",
+        r#"{"note":"typo"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, _) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/2/approve",
+        "",
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::CONFLICT,
+        "a rejected version cannot be approved"
+    );
+
+    // v3 approved by sam supersedes v1.
+    let (s, _) = call_as(&app, "t-priya", "POST", "/v1/templates/bin/versions", &v2).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, a) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/3/approve",
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(a["superseded_version"], 1);
+    let (_, list) = call_as(&app, "t-line", "GET", "/v1/templates/bin", "").await;
+    let states: Vec<_> = list["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["superseded", "rejected", "approved"]);
+    let (s, v) = call_as(&app, "t-line", "GET", "/v1/templates/bin/versions/3", "").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["template"]["elements"][0]["content"], "LOC {{loc}}");
+    let (s, _) = call_as(&app, "t-line", "POST", "/v1/jobs", job).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    wait_for(|| got.lock().unwrap().len() == 3).await;
+    assert!(got.lock().unwrap()[2].contains("LOC A-01"));
+
+    // Bad input.
+    let (s, _) = call_as(&app, "t-priya", "POST", "/v1/templates/..%2Fx/versions", v1).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = call_as(
+        &app,
+        "t-priya",
+        "POST",
+        "/v1/templates/bin/versions",
+        r#"{"name":"x"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // The audit trail tells the whole story, with names.
+    wait_for(|| {
+        anoomark_agent::audit::read_range(&dir.path().join("audit.jsonl"), 0, 100)
+            .unwrap()
+            .iter()
+            .filter(|r| r.entry.event == "job_printed")
+            .count()
+            == 3
+    })
+    .await;
+    let (s, a) = call_as(&app, "t-qa", "GET", "/v1/audit?limit=1000", "").await;
+    assert_eq!(s, StatusCode::OK);
+    let story: Vec<String> = a["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["event"] != "job_printed")
+        .map(|r| {
+            format!(
+                "{} {} v{}",
+                r["event"].as_str().unwrap(),
+                r["actor"].as_str().unwrap(),
+                r["version"].as_u64().map_or("-".into(), |v| v.to_string())
+            )
+        })
+        .collect();
+    assert_eq!(
+        story,
+        [
+            "template_draft_created priya v1",
+            "template_approved sam v1",
+            "job_accepted line-3 v1",
+            "template_draft_created priya v2",
+            "job_accepted line-3 v1",
+            "template_rejected priya v2",
+            "template_draft_created priya v3",
+            "template_approved sam v3",
+            "job_accepted line-3 v3",
+        ]
+    );
+    let (_, v) = call_as(&app, "t-qa", "GET", "/v1/audit/verify", "").await;
+    assert_eq!(v["ok"], true);
+
+    // Versions survive a restart.
+    drop(app);
+    let store =
+        anoomark_agent::store::TemplateStore::open(dir.path().join("template-store")).unwrap();
+    assert_eq!(store.approved("bin").unwrap().version, 3);
 }
