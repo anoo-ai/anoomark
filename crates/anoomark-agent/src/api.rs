@@ -13,6 +13,8 @@
 //! | POST | `/v1/connectors/d365/print` | D365 external label service endpoint |
 //! | GET | `/v1/audit` | audit records, `?after=<seq>&limit=<n>` (role `audit`) |
 //! | GET | `/v1/audit/verify` | check the audit log's hash chain (role `audit`) |
+//! | GET | `/preview` | label review page for people (the page asks for a token) |
+//! | POST | `/v1/preview` | render a template version with sample data to SVG |
 //! | GET | `/v1/me` | the calling user and their roles |
 //! | GET | `/v1/templates` | templates and their approved version |
 //! | GET | `/v1/templates/{name}` | a template's versions |
@@ -154,6 +156,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/audit", get(audit_records))
         .route("/audit/verify", get(audit_verify))
         .route("/me", get(me))
+        .route("/preview", post(preview))
         .route("/templates", get(list_templates))
         .route("/templates/{name}", get(template_versions))
         .route("/templates/{name}/versions", post(create_draft))
@@ -173,6 +176,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(status_page))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/preview", get(preview_page))
+        .route("/preview.js", get(preview_js))
         .nest("/v1", v1)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
@@ -439,16 +444,112 @@ async fn audit_verify(
     })
 }
 
+/// The review page. It holds no data; it calls `/v1` with the token the
+/// person types in. Strict CSP: no inline or third-party scripts.
+const PREVIEW_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+async fn preview_page() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_SECURITY_POLICY, PREVIEW_CSP),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        axum::response::Html(include_str!("../web/preview.html")),
+    )
+}
+
+async fn preview_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        include_str!("../web/preview.js"),
+    )
+}
+
+/// Body of `POST /v1/preview`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRequest {
+    template: String,
+    /// A stored version; without it, the version that prints today.
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    data: BTreeMap<String, String>,
+    #[serde(default = "default_dpi")]
+    dpi: u32,
+}
+
+fn default_dpi() -> u32 {
+    203
+}
+
+async fn preview(
+    State(st): State<Arc<AppState>>,
+    Json(r): Json<PreviewRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !matches!(r.dpi, 152 | 203 | 300 | 600) {
+        return Err(bad("dpi must be 152, 203, 300 or 600"));
+    }
+    let template = match r.version {
+        Some(v) => {
+            let (_, text) = st.store.get(&r.template, v).ok_or_else(|| {
+                ApiError(
+                    StatusCode::NOT_FOUND,
+                    format!("no version {v} of `{}`", r.template),
+                )
+            })?;
+            Template::from_json(&text)
+                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        }
+        None => match st.store.approved(&r.template) {
+            Some(a) => a.template,
+            None => st.templates.get(&r.template).cloned().ok_or_else(|| {
+                ApiError(
+                    StatusCode::NOT_FOUND,
+                    format!("`{}` has no approved or fixed template", r.template),
+                )
+            })?,
+        },
+    };
+    let (width_mm, height_mm) = (template.width_mm, template.height_mm);
+    let dpi = r.dpi;
+    let out = tokio::task::spawn_blocking(move || {
+        let zpl = template.compile_zpl(&r.data, dpi).map_err(bad)?;
+        let label = anoomark_zpl::render(&zpl, dpi);
+        let warnings: Vec<String> = label
+            .warnings
+            .iter()
+            .map(|w| format!("^{}: {}", w.command.trim_start_matches('^'), w.message))
+            .collect();
+        Ok::<_, ApiError>(json!({
+            "svg": label.to_svg(), "zpl": zpl, "warnings": warnings,
+            "width_mm": width_mm, "height_mm": height_mm,
+        }))
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(out))
+}
+
 async fn me(Extension(user): Extension<User>) -> Json<User> {
     Json(user)
 }
 
 async fn list_templates(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let mut out: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-    for name in st.templates.keys() {
+    for (name, t) in &st.templates {
         out.insert(
             name.clone(),
-            json!({ "name": name, "source": "file", "approved_version": null, "latest_version": null, "drafts": [] }),
+            json!({
+                "name": name, "source": "file", "approved_version": null,
+                "latest_version": null, "drafts": [], "fields": t.fields,
+            }),
         );
     }
     for name in st.store.names() {

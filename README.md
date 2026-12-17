@@ -102,6 +102,7 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Agent: HTTPS, printer status over `~HS` (jobs wait in the spool while a printer reports paper out or head open), Windows service ([setup](docs/windows-service.md)) | ✅ |
 | Agent: tamper-evident audit log of every accepted, printed and failed label (hash-chained JSON Lines, [details](docs/audit.md)) | ✅ |
 | Agent: template versions with four-eyes approval, named users with roles (print, edit, approve, audit) ([how](docs/template-approvals.md)) | ✅ |
+| Agent: browser label review at `/preview`: draft and approved version side by side with sample data, approve or reject in the page ([how](docs/template-approvals.md#reviewing-in-the-browser)) | ✅ |
 | Agent: outbound-only mode, SNMP status | 🔜 |
 
 ## Roadmap

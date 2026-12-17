@@ -66,9 +66,9 @@ draft ──approve (someone else)──▶ approved ──(newer version approv
      "http://127.0.0.1:8080/v1/templates/bin/versions?note=bigger%20location%20text"
    ```
 
-2. An approver who is not the author looks at it (`GET
-   /v1/templates/bin/versions/2`, or the preview page once available) and
-   approves it, or rejects it with a note:
+2. An approver who is not the author looks at it on the review page (below)
+   or with `GET /v1/templates/bin/versions/2`, and approves it, or rejects it
+   with a note:
 
    ```sh
    curl -X POST -H "Authorization: Bearer $SAM" -d '{"note":"checked against spec rev C"}' \
@@ -84,6 +84,24 @@ again as a new version and approve it; an old draft cannot be approved over
 a newer approved version.
 
 Template names are 1 to 64 lower-case letters, digits, `-`, `_` or `.`.
+
+## Reviewing in the browser
+
+Open `http://<agent>/preview` (for example `http://127.0.0.1:8080/preview` on
+the agent's PC) and paste your token. Pick a template: the draft and the
+approved version are drawn side by side with the same sample data, which
+you can change, at 203, 300 or 600 dpi. Approvers see Approve and Reject
+buttons under a draft; authors can withdraw their own.
+
+The page keeps the token only for the browser tab (session storage) and
+loads no outside scripts or fonts. It is a preview, not an editor: edit the
+JSON (or import existing ZPL with `anoomark import`) and submit it as a new
+version.
+
+The same rendering is available as `POST /v1/preview` with
+`{"template": "bin", "version": 2, "data": {...}, "dpi": 203}` (omit
+`version` for the version that prints today); it returns the SVG, the ZPL
+and any warnings.
 
 ## Fixed templates from `templates_dir`
 
@@ -108,6 +126,7 @@ edit these files; back the folder up with the audit log.
 | GET | `/v1/templates` | any |
 | GET | `/v1/templates/{name}` | any |
 | GET | `/v1/templates/{name}/versions/{v}` | any |
+| POST | `/v1/preview` | any |
 | POST | `/v1/templates/{name}/versions` (body: template JSON, `?note=`) | `edit` |
 | POST | `/v1/templates/{name}/versions/{v}/approve` (`{"note": ...}`) | `approve`, not the author |
 | POST | `/v1/templates/{name}/versions/{v}/reject` (`{"note": ...}`) | `approve`, or the author |
