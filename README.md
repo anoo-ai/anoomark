@@ -100,6 +100,7 @@ Setup guide: [docs/connectors/d365.md](docs/connectors/d365.md).
 | Printer emulator for tests and demos | ✅ |
 | Dynamics 365 SCM external label service connector (ZPL and variable layouts) | 🧪 preview |
 | Agent: HTTPS, printer status over `~HS` (jobs wait in the spool while a printer reports paper out or head open), Windows service ([setup](docs/windows-service.md)) | ✅ |
+| Agent: tamper-evident audit log of every accepted, printed and failed label (hash-chained JSON Lines, [details](docs/audit.md)) | ✅ |
 | Agent: outbound-only mode, SNMP status | 🔜 |
 
 ## Roadmap

@@ -11,6 +11,8 @@
 //! | POST | `/v1/jobs` | submit ZPL or a template + data |
 //! | GET | `/v1/jobs/{id}` | job status |
 //! | POST | `/v1/connectors/d365/print` | D365 external label service endpoint |
+//! | GET | `/v1/audit` | audit records, `?after=<seq>&limit=<n>` |
+//! | GET | `/v1/audit/verify` | check the audit log's hash chain |
 //!
 //! Every `/v1` route requires `Authorization: Bearer <secret>` when a secret
 //! is configured.
@@ -63,7 +65,9 @@ impl From<SubmitError> for ApiError {
     fn from(e: SubmitError) -> Self {
         match e {
             SubmitError::UnknownPrinter(_) => ApiError(StatusCode::NOT_FOUND, e.to_string()),
-            SubmitError::Spool(_) => ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
+            SubmitError::Spool(_) | SubmitError::Audit(_) => {
+                ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string())
+            }
         }
     }
 }
@@ -106,6 +110,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs", post(submit_job))
         .route("/jobs/{id}", get(job_status))
         .route("/connectors/d365/print", post(d365_print))
+        .route("/audit", get(audit_records))
+        .route("/audit/verify", get(audit_verify))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/", get(status_page))
@@ -260,7 +266,11 @@ impl AppState {
         Ok(Job {
             id: Uuid::new_v4(),
             printer: printer.to_string(),
+            content_sha256: Some(crate::audit::sha256_hex(zpl.as_bytes())),
             payload: zpl.repeat(copies as usize),
+            copies,
+            actor: None,
+            template_version: None,
             source,
             template,
             created_ms: now_ms(),
@@ -304,6 +314,43 @@ async fn d365_print(
     let id = st.queue.submit(job)?;
     tracing::info!(job = %id, printer = %req.printer, "accepted D365 print request");
     Ok((StatusCode::OK, Json(json!({ "id": id, "state": "queued" }))))
+}
+
+/// Query of `GET /v1/audit`.
+#[derive(Deserialize)]
+struct AuditQuery {
+    #[serde(default)]
+    after: u64,
+    #[serde(default = "hundred")]
+    limit: usize,
+}
+
+fn hundred() -> usize {
+    100
+}
+
+async fn audit_records(
+    State(st): State<Arc<AppState>>,
+    axum::extract::Query(q): axum::extract::Query<AuditQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = st.queue.audit().path().to_path_buf();
+    let limit = q.limit.clamp(1, 1000);
+    let records =
+        tokio::task::spawn_blocking(move || crate::audit::read_range(&path, q.after, limit))
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "records": records })))
+}
+
+async fn audit_verify(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let st2 = st.clone();
+    let res = tokio::task::spawn_blocking(move || st2.queue.audit().check()).await;
+    match res {
+        Ok(Ok(r)) => Json(json!({ "ok": true, "records": r.records, "last_hash": r.last_hash })),
+        Ok(Err(e)) => Json(json!({ "ok": false, "error": e.to_string() })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
 }
 
 #[cfg(test)]

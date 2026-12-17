@@ -42,6 +42,11 @@ pub struct Config {
     /// TLS-terminating tunnel or proxy, or keep it on loopback.
     #[serde(default)]
     pub tls: Option<TlsConfig>,
+    /// Append-only, hash-chained audit log (JSON Lines): one record per
+    /// accepted, printed or failed job. Never edit it by hand; check it
+    /// with `GET /v1/audit/verify`.
+    #[serde(default = "default_audit_file")]
+    pub audit_file: PathBuf,
     /// Printers this agent drives.
     #[serde(default)]
     pub printers: Vec<PrinterConfig>,
@@ -83,6 +88,9 @@ fn default_listen() -> SocketAddr {
 }
 fn default_spool() -> PathBuf {
     PathBuf::from("spool")
+}
+fn default_audit_file() -> PathBuf {
+    PathBuf::from("audit.jsonl")
 }
 fn default_secret_env() -> String {
     "ANOOMARK_SECRET".into()

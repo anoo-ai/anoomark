@@ -55,6 +55,22 @@ pub struct Job {
     /// Most recent error.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Who asked for the job (the API user), for the audit trail.
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// Template version used, if the job was compiled from a versioned template.
+    #[serde(default)]
+    pub template_version: Option<u32>,
+    /// Number of copies in `payload`.
+    #[serde(default = "one")]
+    pub copies: u32,
+    /// Lowercase hex SHA-256 of one copy of the label, for the audit trail.
+    #[serde(default)]
+    pub content_sha256: Option<String>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// Milliseconds since the Unix epoch.
