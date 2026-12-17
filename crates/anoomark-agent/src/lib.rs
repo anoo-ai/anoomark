@@ -16,6 +16,7 @@ pub mod alerts;
 pub mod api;
 pub mod audit;
 pub mod config;
+pub mod fleet;
 pub mod fsutil;
 pub mod job;
 pub mod queue;
@@ -66,6 +67,7 @@ pub fn build(
         Some(d) => load_templates(d)?,
         None => HashMap::new(),
     };
+    fleet::validate(&config.fleet)?;
     let spool = spool::Spool::open(&config.spool_dir)?;
     let audit = Arc::new(audit::AuditLog::open(&config.audit_file).map_err(|e| {
         anyhow::anyhow!(
@@ -91,5 +93,7 @@ pub fn build(
         templates,
         store,
         users,
+        site: config.site.clone(),
+        fleet: config.fleet.clone(),
     }))
 }

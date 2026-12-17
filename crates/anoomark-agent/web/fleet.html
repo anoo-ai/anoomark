@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only. Copyright (c) 2026 ANOO Intelligence, LLC. First draft by Gemini 3.8 Flash (agy). -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnooMark fleet</title>
+  <style>
+    :root {
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --text: #1a202c;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --btn-bg: #2563eb;
+      --btn-text: #ffffff;
+      --badge-online: #16a34a;
+      --badge-error: #dc2626;
+      --badge-offline: #64748b;
+      --badge-unknown: #d97706;
+      --status-ok: #15803d;
+      --status-attn: #b45309;
+      --status-unreach: #b91c1c;
+      --status-bg-ok: #f0fdf4;
+      --status-bg-attn: #fffbeb;
+      --status-bg-unreach: #fef2f2;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --surface: #1e293b;
+        --text: #f8fafc;
+        --text-muted: #94a3b8;
+        --border: #334155;
+        --btn-bg: #3b82f6;
+        --status-bg-ok: #052e16;
+        --status-bg-attn: #451a03;
+        --status-bg-unreach: #450a0a;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 1rem;
+    }
+    .container { max-width: 1280px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.75rem; font-weight: 700; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+    .token-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+    label { font-size: 0.875rem; font-weight: 600; }
+    input[type="password"] {
+      padding: 0.4rem 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.875rem;
+    }
+    button {
+      padding: 0.4rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary { background: var(--btn-bg); color: var(--btn-text); border-color: transparent; }
+    button:hover { opacity: 0.9; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .summary { font-size: 1.125rem; font-weight: 600; }
+    .meta-bar { display: flex; align-items: center; gap: 0.75rem; font-size: 0.875rem; color: var(--text-muted); }
+    .live-status { font-size: 0.875rem; color: var(--badge-error); margin-bottom: 1rem; min-height: 1.25rem; }
+    .cards { display: grid; grid-template-columns: 1fr; gap: 1rem; margin-bottom: 2rem; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+    .site-title { font-size: 1.25rem; font-weight: 600; }
+    .site-url { font-size: 0.75rem; color: var(--text-muted); word-break: break-all; }
+    .site-meta { font-size: 0.8125rem; color: var(--text-muted); margin-top: 0.25rem; }
+    .big-status {
+      font-size: 1.125rem;
+      font-weight: 700;
+      padding: 0.35rem 0.75rem;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .status-ok { background: var(--status-bg-ok); color: var(--status-ok); border: 1px solid var(--status-ok); }
+    .status-attention { background: var(--status-bg-attn); color: var(--status-attn); border: 1px solid var(--status-attn); }
+    .status-unreachable { background: var(--status-bg-unreach); color: var(--status-unreach); border: 1px solid var(--status-unreach); }
+    .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.875rem; min-width: 500px; }
+    th, td { padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: #ffffff;
+      text-transform: uppercase;
+    }
+    .badge-online { background: var(--badge-online); }
+    .badge-error { background: var(--badge-error); }
+    .badge-offline { background: var(--badge-offline); }
+    .badge-unknown { background: var(--badge-unknown); }
+    .no-printers { font-size: 0.875rem; color: var(--text-muted); font-style: italic; }
+    footer {
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+      padding-top: 1rem;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>AnooMark fleet</h1>
+      <div class="toolbar">
+        <form id="token-form" class="token-form">
+          <label for="token-input">Access token</label>
+          <input type="password" id="token-input" autocomplete="off">
+          <button type="submit" class="primary">Save token</button>
+          <button type="button" id="forget-token">Forget token</button>
+        </form>
+      </div>
+    </header>
+    <div class="controls">
+      <div id="summary-line" class="summary">Loading fleet status...</div>
+      <div class="meta-bar">
+        <span id="updated-time"></span>
+        <button type="button" id="refresh-btn">Refresh</button>
+      </div>
+    </div>
+    <div id="live-status" class="live-status" role="status" aria-live="polite"></div>
+    <main id="agents-container" class="cards"></main>
+    <footer>Status of agents listed under [[fleet]] in this agent's configuration.</footer>
+  </div>
+  <script src="/fleet.js" defer></script>
+</body>
+</html>

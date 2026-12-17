@@ -67,6 +67,9 @@ pub struct Config {
     /// so short blips do not page anyone.
     #[serde(default = "default_alert_grace")]
     pub alert_grace_secs: u64,
+    /// Other agents to show in this agent's fleet view (`/fleet`).
+    #[serde(default)]
+    pub fleet: Vec<crate::fleet::FleetPeer>,
     /// Printers this agent drives.
     #[serde(default)]
     pub printers: Vec<PrinterConfig>,

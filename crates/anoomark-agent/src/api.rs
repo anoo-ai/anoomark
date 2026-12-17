@@ -16,6 +16,9 @@
 //! | GET | `/preview` | label review page for people (the page asks for a token) |
 //! | POST | `/v1/preview` | render a template version with sample data to SVG |
 //! | GET | `/v1/me` | the calling user and their roles |
+//! | GET | `/v1/site` | this agent's site name, version and printers |
+//! | GET | `/v1/fleet` | this agent and its `[[fleet]]` peers |
+//! | GET | `/fleet` | fleet page for people (the page asks for a token) |
 //! | GET | `/v1/templates` | templates and their approved version |
 //! | GET | `/v1/templates/{name}` | a template's versions |
 //! | GET | `/v1/templates/{name}/versions/{v}` | one version's JSON and approval record |
@@ -65,6 +68,10 @@ pub struct AppState {
     pub store: TemplateStore,
     /// Who may call the API.
     pub users: Users,
+    /// This agent's site name.
+    pub site: String,
+    /// Other agents in the fleet view.
+    pub fleet: Vec<crate::fleet::FleetPeer>,
 }
 
 /// An API error rendered as `{"error": "..."}`.
@@ -198,6 +205,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/audit", get(audit_records))
         .route("/audit/verify", get(audit_verify))
         .route("/me", get(me))
+        .route("/site", get(site))
+        .route("/fleet", get(fleet))
         .route("/preview", post(preview))
         .route("/templates", get(list_templates))
         .route("/templates/{name}", get(template_versions))
@@ -220,6 +229,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/preview", get(preview_page))
         .route("/preview.js", get(preview_js))
+        .route("/fleet", get(fleet_page))
+        .route("/fleet.js", get(fleet_js))
         .nest("/v1", v1)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
@@ -577,6 +588,41 @@ async fn preview(
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(out))
+}
+
+async fn site(State(st): State<Arc<AppState>>) -> Json<crate::fleet::SiteSummary> {
+    Json(crate::fleet::local_summary(&st.site, "agent", &st.queue))
+}
+
+async fn fleet(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let local = crate::fleet::local_summary(&st.site, "agent", &st.queue);
+    let agents = crate::fleet::collect(local, &st.fleet).await;
+    Json(json!({ "generated_ms": now_ms(), "agents": agents }))
+}
+
+const FLEET_CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+async fn fleet_page() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_SECURITY_POLICY, FLEET_CSP),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        axum::response::Html(include_str!("../web/fleet.html")),
+    )
+}
+
+async fn fleet_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        include_str!("../web/fleet.js"),
+    )
 }
 
 async fn me(Extension(user): Extension<User>) -> Json<User> {
