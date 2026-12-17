@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 ANOO Intelligence, LLC
+
+//! Import existing ZPL labels into AnooMark templates.
+//!
+//! Sites that run BarTender, NiceLabel, Loftware or Dynamics 365 already
+//! have hundreds of labels, and every one of them can print its ZPL to a
+//! file. This module turns that printed ZPL (or a stored `^DF` format with
+//! `^FN` variable fields) into a [`Template`], so a migration starts from the
+//! labels a site already has. It reads only the printer language, as
+//! documented in Zebra's public ZPL II Programming Guide; it never opens
+//! vendor design files (see `docs/clean-room.md`).
+//!
+//! What is not understood is kept out of the template and reported in
+//! [`Import::warnings`], so nothing is dropped silently.
+
+use anoomark_zpl::{parse, Command};
+
+use crate::{Element, FieldDef, Symbology, Template};
+
+/// The result of importing ZPL.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    /// The template. Literal field data stays literal; `^FN` fields become
+    /// `{{placeholders}}` with matching [`FieldDef`]s.
+    pub template: Template,
+    /// Commands that were skipped or approximated, one line each.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pending {
+    None,
+    Code128 { h: f64, hr: bool, gs1: bool },
+    Qr { mag: u32 },
+    DataMatrix { mag: u32, esc: char },
+}
+
+struct State {
+    dpi: f64,
+    width: f64,
+    height: f64,
+    home: (f64, f64),
+    origin: (f64, f64),
+    baseline: bool,
+    font_h: f64,
+    default_h: f64,
+    default_orient: u16,
+    orient: u16,
+    module: u32,
+    bar_h: f64,
+    hex: Option<char>,
+    pending: Pending,
+    data: Option<String>,
+    field: Option<(u32, Option<String>)>,
+    elements: Vec<Element>,
+    fields: Vec<FieldDef>,
+    warnings: Vec<String>,
+}
+
+fn orient(c: Option<char>) -> Option<u16> {
+    match c.map(|c| c.to_ascii_uppercase()) {
+        Some('N') => Some(0),
+        Some('R') => Some(90),
+        Some('I') => Some(180),
+        Some('B') => Some(270),
+        _ => None,
+    }
+}
+
+/// Round millimetres to 0.01 mm, enough for any printer resolution.
+fn round(mm: f64) -> f64 {
+    (mm * 100.0).round() / 100.0
+}
+
+/// Field name from a `^FN` prompt: lower case ASCII letters, digits and `_`.
+fn field_name(n: u32, prompt: Option<&str>) -> String {
+    let base: String = prompt
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    if base.is_empty() || base.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("field{n}")
+    } else {
+        base
+    }
+}
+
+impl State {
+    fn mm(&self, dots: f64) -> f64 {
+        round(dots * 25.4 / self.dpi)
+    }
+
+    fn warn(&mut self, cmd: &Command, msg: &str) {
+        self.warnings.push(format!(
+            "{}{} at byte {}: {msg}",
+            cmd.prefix, cmd.name, cmd.offset
+        ));
+    }
+
+    fn apply(&mut self, cmd: &Command) {
+        let n = |i: usize| cmd.num(i);
+        match cmd.name.as_str() {
+            "XA" | "XZ" | "FS" => {}
+            "PW" => self.width = n(0).unwrap_or(self.width),
+            "LL" => self.height = n(0).unwrap_or(self.height),
+            "LH" => self.home = (n(0).unwrap_or(0.0), n(1).unwrap_or(0.0)),
+            "FO" | "FT" => {
+                self.origin = (
+                    n(0).unwrap_or(0.0) + self.home.0,
+                    n(1).unwrap_or(0.0) + self.home.1,
+                );
+                self.baseline = cmd.name == "FT";
+            }
+            "FW" => {
+                if let Some(o) = orient(cmd.params.chars().next()) {
+                    self.default_orient = o;
+                    self.orient = o;
+                }
+            }
+            "CF" => {
+                if let Some(h) = n(1) {
+                    self.default_h = h;
+                }
+                self.font_h = self.default_h;
+            }
+            "A" => {
+                self.font_h = n(1).unwrap_or(self.default_h);
+                self.orient = orient(cmd.params.chars().nth(1)).unwrap_or(self.default_orient);
+                if !cmd.params.starts_with('0') {
+                    self.warn(cmd, "font mapped to the scalable font 0");
+                }
+            }
+            "BY" => {
+                self.module = n(0).map_or(self.module, |m| m.clamp(1.0, 10.0) as u32);
+                self.bar_h = n(2).unwrap_or(self.bar_h);
+            }
+            "BC" => {
+                let a = cmd.args();
+                self.orient =
+                    orient(a.first().and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+                let mode = a.get(5).copied().unwrap_or("N");
+                if !matches!(mode, "" | "N" | "A" | "D") {
+                    self.warn(cmd, "Code 128 mode imported as automatic");
+                }
+                self.pending = Pending::Code128 {
+                    h: n(1).unwrap_or(self.bar_h),
+                    hr: a.get(2).is_none_or(|v| *v != "N"),
+                    gs1: mode == "D",
+                };
+            }
+            "BQ" => {
+                self.orient = 0;
+                self.pending = Pending::Qr {
+                    mag: n(2).map_or(2, |m| m.clamp(1.0, 10.0) as u32),
+                };
+            }
+            "BX" => {
+                let a = cmd.args();
+                self.orient =
+                    orient(a.first().and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+                self.pending = Pending::DataMatrix {
+                    mag: n(1).map_or(self.module, |m| m.clamp(1.0, 10.0) as u32),
+                    esc: a.get(6).and_then(|e| e.chars().next()).unwrap_or('~'),
+                };
+            }
+            "FH" => self.hex = Some(cmd.params.chars().next().unwrap_or('_')),
+            "FD" | "FV" => self.data = Some(self.decode(&cmd.params)),
+            "FN" => {
+                let p = cmd.params.trim();
+                let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
+                let prompt = p[digits.len()..]
+                    .trim()
+                    .strip_prefix('"')
+                    .and_then(|r| r.split('"').next())
+                    .map(str::to_string);
+                self.field = Some((digits.parse().unwrap_or(0), prompt));
+            }
+            "GF" => self.graphic(cmd),
+            "GB" => {
+                let t = n(2).unwrap_or(1.0).max(1.0);
+                let (x, y) = self.origin;
+                self.elements.push(Element::Box {
+                    x_mm: self.mm(x),
+                    y_mm: self.mm(y),
+                    width_mm: self.mm(n(0).unwrap_or(t).max(t)),
+                    height_mm: self.mm(n(1).unwrap_or(t).max(t)),
+                    thickness_mm: self.mm(t),
+                });
+                if n(4).is_some_and(|r| r > 0.0) {
+                    self.warn(cmd, "rounded corners imported as square");
+                }
+            }
+            // Printer settings, not part of the label design.
+            "CI" | "PQ" | "PR" | "MD" | "MN" | "MT" | "MM" | "PO" | "PM" | "JM" | "FX" | "CC"
+            | "CT" | "LR" | "LS" | "LT" | "PON" | "SD" | "DF" | "XF" | "IL" | "MU" => {
+                if cmd.name == "LS" && n(0).is_some_and(|v| v != 0.0) {
+                    self.warn(cmd, "label shift is a printer setting and was not imported");
+                }
+            }
+            _ => self.warn(cmd, "not imported"),
+        }
+        if cmd.name == "FS" {
+            self.finish(cmd);
+        }
+    }
+
+    /// `^GF` inline graphic (a logo) → `image` element with a PNG.
+    fn graphic(&mut self, cmd: &Command) {
+        let mut parts = cmd.params.splitn(5, ',');
+        let format = parts.next().unwrap_or("A").trim();
+        let _binary = parts.next();
+        let total = parts.next().and_then(|v| v.trim().parse::<usize>().ok());
+        let per_row = parts.next().and_then(|v| v.trim().parse::<usize>().ok());
+        let data = parts.next().unwrap_or("");
+        if !(format.is_empty() || format.eq_ignore_ascii_case("A")) {
+            return self.warn(cmd, "only ASCII (format A) graphic fields are imported");
+        }
+        let (Some(total), Some(per_row)) = (total, per_row) else {
+            return self.warn(cmd, "graphic field is missing its byte counts");
+        };
+        let bm = match anoomark_zpl::gf::decode_graphic_field(total, per_row, data) {
+            Ok(bm) => bm,
+            Err(e) => return self.warn(cmd, &format!("graphic not imported: {e}")),
+        };
+        match crate::image::from_bitmap(&bm) {
+            Ok(png) => {
+                let (x, y) = self.origin;
+                self.elements.push(Element::Image {
+                    x_mm: self.mm(x),
+                    y_mm: self.mm(y),
+                    width_mm: self.mm((per_row * 8) as f64),
+                    png_base64: png,
+                    threshold: 128,
+                });
+            }
+            Err(e) => self.warn(cmd, &e.to_string()),
+        }
+    }
+
+    fn decode(&self, raw: &str) -> String {
+        let Some(ind) = self.hex else {
+            return raw.to_string();
+        };
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        let b = raw.as_bytes();
+        while i < b.len() {
+            if raw[i..].starts_with(ind) {
+                if let Some(v) = raw
+                    .get(i + ind.len_utf8()..i + ind.len_utf8() + 2)
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
+                    bytes.push(v);
+                    i += ind.len_utf8() + 2;
+                    continue;
+                }
+            }
+            bytes.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The element content: a placeholder for `^FN` fields, else the data.
+    fn content(&mut self, cmd: &Command, data: Option<String>) -> Option<String> {
+        if let Some((num, prompt)) = self.field.take() {
+            let mut name = field_name(num, prompt.as_deref());
+            let existing = self.fields.iter().find(|f| f.name == name);
+            if existing.is_none() || num == 0 {
+                if existing.is_some() {
+                    name = format!("{name}_{}", self.fields.len() + 1);
+                }
+                self.fields.push(FieldDef {
+                    name: name.clone(),
+                    required: data.is_none(),
+                    default: data,
+                    max_length: None,
+                    numeric: false,
+                });
+            }
+            return Some(format!("{{{{{name}}}}}"));
+        }
+        let mut data = data?;
+        if data.contains("{{") {
+            self.warn(
+                cmd,
+                "`{{` in field data would read as a placeholder; changed to `{ {`",
+            );
+            data = data.replace("{{", "{ {");
+        }
+        Some(self.dollar_fields(&data))
+    }
+
+    /// Dynamics 365 label layouts mark fields as `$FieldName$`. Turn each
+    /// into a `{{FieldName}}` placeholder with a required field, so data
+    /// from a D365 variable layout binds to the template unchanged.
+    fn dollar_fields(&mut self, data: &str) -> String {
+        let mut out = String::with_capacity(data.len());
+        let mut rest = data;
+        while let Some(start) = rest.find('$') {
+            let after = &rest[start + 1..];
+            let ident_len = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .count();
+            let is_field = ident_len > 0
+                && after.as_bytes().get(ident_len) == Some(&b'$')
+                && after.starts_with(|c: char| c.is_ascii_alphabetic());
+            if !is_field {
+                out.push_str(&rest[..=start]);
+                rest = after;
+                continue;
+            }
+            let name = &after[..ident_len];
+            out.push_str(&rest[..start]);
+            out.push_str(&format!("{{{{{name}}}}}"));
+            if !self.fields.iter().any(|f| f.name == name) {
+                self.fields.push(FieldDef {
+                    name: name.to_string(),
+                    required: true,
+                    default: None,
+                    max_length: None,
+                    numeric: false,
+                });
+            }
+            rest = &after[ident_len + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn finish(&mut self, cmd: &Command) {
+        let data = self.data.take();
+        let pending = std::mem::replace(&mut self.pending, Pending::None);
+        let rotation = std::mem::replace(&mut self.orient, self.default_orient);
+        let font_h = std::mem::replace(&mut self.font_h, self.default_h);
+        let (x, mut y) = self.origin;
+        let has_field = self.field.is_some();
+        self.hex = None;
+        if data.is_none() && !has_field {
+            return;
+        }
+        let Some(content) = self.content(cmd, data) else {
+            return;
+        };
+        let (x_mm, module_dots) = (self.mm(x), self.module);
+        let el = match pending {
+            Pending::None => {
+                if self.baseline && rotation == 0 {
+                    y -= font_h;
+                }
+                Element::Text {
+                    x_mm,
+                    y_mm: self.mm(y.max(0.0)),
+                    height_mm: self.mm(font_h),
+                    content,
+                    rotation,
+                }
+            }
+            Pending::Code128 { h, hr, gs1 } => {
+                if self.baseline && rotation == 0 {
+                    y -= h;
+                }
+                let (symbology, content) = match content.strip_prefix(">;>8") {
+                    _ if gs1 => (Symbology::Gs1_128, content),
+                    Some(rest) => (Symbology::Gs1_128, invocations_to_brackets(rest)),
+                    None => (Symbology::Code128, strip_invocations(&content)),
+                };
+                Element::Barcode {
+                    x_mm,
+                    y_mm: self.mm(y.max(0.0)),
+                    symbology,
+                    height_mm: self.mm(h),
+                    module_dots,
+                    human_readable: hr,
+                    content,
+                    rotation,
+                }
+            }
+            Pending::Qr { mag } => Element::Barcode {
+                x_mm,
+                y_mm: self.mm(y),
+                symbology: Symbology::Qr,
+                height_mm: 0.0,
+                module_dots: mag,
+                human_readable: false,
+                // "QA," = error level and input mode, added back on compile.
+                content: match content.split_once(',') {
+                    Some((hdr, rest)) if hdr.len() == 2 => rest.to_string(),
+                    _ => content,
+                },
+                rotation: 0,
+            },
+            Pending::DataMatrix { mag, esc } => {
+                let lead = format!("{esc}1");
+                let (symbology, content) = match content.strip_prefix(&lead) {
+                    Some(rest) => (
+                        Symbology::Gs1DataMatrix,
+                        gs1_brackets(&rest.replace(&lead, "\u{1d}")),
+                    ),
+                    None => (Symbology::DataMatrix, content),
+                };
+                Element::Barcode {
+                    x_mm,
+                    y_mm: self.mm(y),
+                    symbology,
+                    height_mm: 0.0,
+                    module_dots: mag,
+                    human_readable: false,
+                    content,
+                    rotation,
+                }
+            }
+        };
+        self.elements.push(el);
+    }
+}
+
+/// Drop Code 128 subset invocation codes; `><` is a literal `>`.
+fn strip_invocations(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '>' {
+            match it.peek() {
+                Some('<') => {
+                    it.next();
+                    out.push('>');
+                }
+                Some('9' | ':' | ';' | '5' | '6' | '7') => {
+                    it.next();
+                }
+                _ => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// GS1-128 data after the leading FNC1: `>8` separators become GS, then the
+/// element string is written in bracketed form when it parses as GS1.
+fn invocations_to_brackets(rest: &str) -> String {
+    gs1_brackets(&strip_invocations(&rest.replace(">8", "\u{1d}")))
+}
+
+fn gs1_brackets(raw: &str) -> String {
+    match anoomark_gs1::Message::parse(raw) {
+        Ok(m) => m.to_bracketed(),
+        Err(_) => raw.replace('\u{1d}', ""),
+    }
+}
+
+/// Import a ZPL label printed at `dpi` dots per inch as a template named `name`.
+///
+/// Only the first label format (`^XA` … `^XZ`) is read. Label size comes from
+/// `^PW`/`^LL`, defaulting to 4×6 inches.
+pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
+    let dpi = f64::from(dpi.max(100));
+    let mut st = State {
+        dpi,
+        width: 4.0 * dpi,
+        height: 6.0 * dpi,
+        home: (0.0, 0.0),
+        origin: (0.0, 0.0),
+        baseline: false,
+        font_h: 9.0,
+        default_h: 9.0,
+        default_orient: 0,
+        orient: 0,
+        module: 2,
+        bar_h: 10.0,
+        hex: None,
+        pending: Pending::None,
+        data: None,
+        field: None,
+        elements: Vec::new(),
+        fields: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let mut started = false;
+    for cmd in parse(zpl) {
+        match cmd.name.as_str() {
+            "XA" => started = true,
+            "XZ" if started => break,
+            _ => {}
+        }
+        st.apply(&cmd);
+    }
+    let template = Template {
+        name: name.to_string(),
+        width_mm: st.mm(st.width),
+        height_mm: st.mm(st.height),
+        fields: st.fields,
+        elements: st.elements,
+    };
+    Import {
+        template,
+        warnings: st.warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Data;
+
+    #[test]
+    fn printed_label_round_trips() {
+        let zpl = "^XA^PW812^LL406^FO20,20^GB772,366,4^FS\
+                   ^FO40,40^A0N,50,50^FDWidget^FS\
+                   ^BY3^FO40,120^BCN,100,Y,N,N^FDSN-0042^FS\
+                   ^FO600,40^BQN,2,5^FDQA,https://id.example.com/01/1^FS^XZ";
+        let imp = import_zpl(zpl, 203, "widget");
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        let t = &imp.template;
+        assert_eq!((t.width_mm, t.height_mm), (101.6, 50.8));
+        assert_eq!(t.elements.len(), 4);
+        // Compiling the import gives back the same drawing commands.
+        let z = t.compile_zpl(&Data::new(), 203).unwrap();
+        for part in [
+            "^FO20,20^GB772,366,4^FS",
+            "^FO40,40^A0N,50,50^FDWidget^FS",
+            "^FO40,120^BY3^BCN,100,Y,N,N^FDSN-0042^FS",
+            "^FO600,40^BQN,2,5^FDQA,https://id.example.com/01/1^FS",
+        ] {
+            assert!(z.contains(part), "{part}\n{z}");
+        }
+    }
+
+    #[test]
+    fn stored_format_fields_become_placeholders() {
+        let zpl = "^XA^DFR:SHIP.ZPL^FS^FO10,10^A0N,30^FN1\"Product Name\"^FS\
+                   ^FO10,60^A0N,30^FN2^FDLOT-1^FS^XZ";
+        let imp = import_zpl(zpl, 203, "ship");
+        let t = &imp.template;
+        assert_eq!(t.fields.len(), 2);
+        assert_eq!(t.fields[0].name, "product_name");
+        assert!(t.fields[0].required);
+        assert_eq!(t.fields[1].name, "field2");
+        assert_eq!(t.fields[1].default.as_deref(), Some("LOT-1"));
+        assert_eq!(t.elements[0].content(), "{{product_name}}");
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn rotation_hex_and_gs1() {
+        let zpl = "^XA^FWR^FO10,10^A0,30,30^FH_^FDa_5Eb^FS\
+                   ^FO50,50^BCN,80,Y,N,N,D^FD(01)09506000134352(10)A1^FS\
+                   ^FO50,200^BC,80^FD>;>80109506000134352>810A1^FS\
+                   ^FO300,50^BXN,4,200,,,,_^FD_10109506000134352_110A1^FS^XZ";
+        let imp = import_zpl(zpl, 203, "r");
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        let e = &imp.template.elements;
+        assert!(matches!(&e[0], Element::Text { rotation: 90, content, .. } if content == "a^b"));
+        for (i, sym) in [
+            (1, Symbology::Gs1_128),
+            (2, Symbology::Gs1_128),
+            (3, Symbology::Gs1DataMatrix),
+        ] {
+            match &e[i] {
+                Element::Barcode {
+                    symbology, content, ..
+                } => {
+                    assert_eq!(*symbology, sym);
+                    assert_eq!(content, "(01)09506000134352(10)A1");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // ^FW R applies to the ^BC without an orientation.
+        assert!(matches!(&e[2], Element::Barcode { rotation: 90, .. }));
+        imp.template.compile_zpl(&Data::new(), 203).unwrap();
+    }
+
+    #[test]
+    fn logos_become_images() {
+        let zpl = "^XA^FO8,16^GFA,8,8,2,F00F0FF0AAAA5555^FS^XZ";
+        let imp = import_zpl(zpl, 203, "logo");
+        assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+        let z = imp.template.compile_zpl(&Data::new(), 203).unwrap();
+        // Same position and the same pixels, re-encoded.
+        let a = anoomark_zpl::render(zpl, 203).shapes;
+        let b = anoomark_zpl::render(&z, 203).shapes;
+        assert_eq!(a, b, "{z}");
+    }
+
+    #[test]
+    fn unknown_commands_are_reported() {
+        let imp = import_zpl("^XA^FO1,1^XGR:LOGO.GRF,1,1^FS^ZZ^XZ", 203, "x");
+        assert_eq!(imp.warnings.len(), 2);
+        assert!(imp.warnings[0].starts_with("^XG"));
+    }
+
+    #[test]
+    fn d365_dollar_fields() {
+        let zpl = "^XA^FO70,160^A0N,36,36^FDWarehouse: $WarehouseId$^FS                   ^FO70,340^BY3^BCN,220,Y,N,N^FD$LicensePlateId$^FS                   ^FO70,700^BQN,2,8^FDQA,$LicensePlateId$^FS                   ^FO0,0^A0N,20^FDPrice $5 and $ 6, US$^FS^XZ";
+        let imp = import_zpl(zpl, 203, "lp");
+        let t = &imp.template;
+        let names: Vec<_> = t.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["WarehouseId", "LicensePlateId"]);
+        assert_eq!(t.elements[0].content(), "Warehouse: {{WarehouseId}}");
+        assert_eq!(t.elements[2].content(), "{{LicensePlateId}}");
+        assert_eq!(t.elements[3].content(), "Price $5 and $ 6, US$");
+        let mut d = Data::new();
+        d.insert("WarehouseId".into(), "24".into());
+        d.insert("LicensePlateId".into(), "LP0001".into());
+        let z = t.compile_zpl(&d, 203).unwrap();
+        assert!(
+            z.contains("^FDWarehouse: 24^FS") && z.contains("^FDQA,LP0001^FS"),
+            "{z}"
+        );
+    }
+
+    #[test]
+    fn field_names() {
+        assert_eq!(field_name(3, Some("Ship To: Name")), "ship_to_name");
+        assert_eq!(field_name(3, Some("1st")), "field3");
+        assert_eq!(field_name(4, None), "field4");
+    }
+}

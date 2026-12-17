@@ -88,6 +88,26 @@ pub(crate) fn to_bitmap(png_base64: &str, width_dots: u32, threshold: u8) -> Res
     })
 }
 
+/// Encode a printer bitmap as a base64 1-bit grayscale PNG (black = 1).
+pub(crate) fn from_bitmap(bm: &Bitmap) -> Result<String> {
+    let width = u32::try_from(bm.bytes_per_row * 8).map_err(err)?;
+    let height = u32::try_from(bm.rows).map_err(err)?;
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return Err(err("graphic is larger than 4096 dots per side"));
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::One);
+        let mut wr = enc.write_header().map_err(err)?;
+        // PNG gray 1 = white; printer 1 = black.
+        let inverted: Vec<u8> = bm.data.iter().map(|b| !b).collect();
+        wr.write_image_data(&inverted).map_err(err)?;
+    }
+    Ok(STANDARD.encode(out))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -119,6 +139,17 @@ pub(crate) mod tests {
             bm.data,
             vec![0b1100_0000, 0b1100_0000, 0b0011_0000, 0b0011_0000]
         );
+    }
+
+    #[test]
+    fn bitmap_png_round_trip() {
+        let bm = Bitmap {
+            bytes_per_row: 2,
+            rows: 3,
+            data: vec![0xF0, 0x0F, 0x00, 0xFF, 0xAA, 0x55],
+        };
+        let png = from_bitmap(&bm).unwrap();
+        assert_eq!(to_bitmap(&png, 16, 128).unwrap(), bm);
     }
 
     #[test]
