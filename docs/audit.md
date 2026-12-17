@@ -20,12 +20,12 @@ config file's folder). One JSON record per line:
 |---|---|
 | `seq` | 1, 2, 3, … with no gaps |
 | `time_ms` | milliseconds since the Unix epoch (UTC) |
-| `event` | `job_accepted`, `job_printed` or `job_failed` (template events come with template versions) |
+| `event` | `job_accepted`, `job_printed`, `job_failed`, `job_dropped` (accepted but could not be spooled), `job_resumed` (found in the spool at start-up), `template_draft_created`, `template_approved`, `template_rejected` |
 | `actor` | the API user who asked, once users are configured |
 | `job`, `printer` | the print job and its printer |
 | `template`, `version` | the template and version the label was compiled from, if any |
 | `content_sha256` | SHA-256 of one copy of the exact bytes sent to the printer |
-| `copies` | copies in the job |
+| `copies` | copies in the job (absent for jobs spooled by versions before 0.2) |
 | `detail` | the error, for `job_failed` |
 | `prev`, `hash` | the hash chain, below |
 
@@ -40,6 +40,8 @@ that line on, and `GET /v1/audit/verify` names the first broken line:
 {"ok": false, "error": "audit log line 2: hash mismatch"}
 ```
 
+The agent also keeps the last record's number and hash in `audit.jsonl.head`, and refuses to start if the log ends before it, so records cut from the end while the agent was stopped are caught too.
+
 This makes edits evident, not impossible: someone who can write the file
 can rewrite the whole chain. To pin it, copy `last_hash` from
 `/v1/audit/verify` somewhere the agent's host cannot write (a ticket, the
@@ -52,9 +54,13 @@ before appending.
 
 ## Order of writes
 
-A job is written to the spool first, then the `job_accepted` record. If the
-audit record cannot be written, the job is taken back out of the spool and
-the request fails with 503, so nothing prints untraced. `job_printed` is
+The `job_accepted` record is written first, then the job goes to the
+spool. If the record cannot be written, the request fails with 503 and
+nothing is spooled, so nothing prints untraced; if the spool write fails
+after it, a `job_dropped` record follows. Jobs found in the spool at start-up
+(left by a crash, or by an older version) get a `job_resumed` record before
+they print. If a failed write to the log cannot be taken back, the agent
+stops accepting jobs rather than extend a damaged chain. `job_printed` is
 written after the printer accepted the bytes; if the agent crashes between
 the two, the job prints again on restart (delivery is at least once) and
 the log shows two `job_printed` records for it.

@@ -15,6 +15,7 @@
 pub mod api;
 pub mod audit;
 pub mod config;
+pub mod fsutil;
 pub mod job;
 pub mod queue;
 pub mod spool;

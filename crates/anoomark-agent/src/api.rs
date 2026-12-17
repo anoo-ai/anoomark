@@ -129,7 +129,49 @@ fn bad(msg: impl ToString) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.to_string())
 }
 
+/// Without credentials the agent listens on loopback only, but a web page
+/// open in a browser on the same PC could still reach it. Refuse requests
+/// that name another host (DNS rebinding) and writes that are not JSON
+/// (a cross-site form or `text/plain` post needs no CORS preflight).
+fn open_mode_refusal(req: &Request) -> Option<&'static str> {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    if !matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        return Some(
+            "without users or a secret the API answers only requests addressed to localhost",
+        );
+    }
+    if req.method() != axum::http::Method::GET {
+        let json = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("application/json")
+            });
+        if !json {
+            return Some("without users or a secret, requests that change something must be Content-Type: application/json");
+        }
+    }
+    None
+}
+
 async fn auth(State(st): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
+    if st.users.is_open() {
+        if let Some(why) = open_mode_refusal(&req) {
+            return ApiError(StatusCode::FORBIDDEN, why.into()).into_response();
+        }
+    }
     let given = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -658,7 +700,13 @@ impl AppState {
             .audit()
             .append(entry, now_ms())
             .map(|_| ())
-            .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))
+            .map_err(|e| {
+                tracing::error!(template = name, version = meta.version, "{event} saved but not audited: {e}");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("the change was saved (version {}), but the audit log could not record it: {e}", meta.version),
+                )
+            })
     }
 }
 

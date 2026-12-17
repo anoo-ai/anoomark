@@ -11,8 +11,8 @@
 //! maintainer (see `docs/ai-provenance.md`).
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -213,9 +213,15 @@ impl TemplateStore {
                 let Some(num_str) = file_name_str.strip_suffix(".meta.json") else {
                     continue;
                 };
+                // Canonical form only: `01` or `+1` would be a second version 1.
                 let Ok(version) = num_str.parse::<u32>() else {
                     continue;
                 };
+                if version.to_string() != num_str {
+                    return Err(StoreError::Invalid(format!(
+                        "template `{name}`: unexpected file {file_name_str}"
+                    )));
+                }
 
                 let meta_bytes = fs::read(file_entry.path())?;
                 let meta: VersionMeta = serde_json::from_slice(&meta_bytes).map_err(|err| {
@@ -241,9 +247,11 @@ impl TemplateStore {
                 let json = String::from_utf8(json_bytes).map_err(|err| {
                     StoreError::Invalid(format!("template `{name}` version {version}: {err}"))
                 })?;
-                let template = Template::from_json(&json).map_err(|err| {
-                    StoreError::Invalid(format!("template `{name}` version {version}: {err}"))
-                })?;
+                let template = Template::from_json(&json)
+                    .and_then(|t| t.validate().map(|()| t))
+                    .map_err(|err| {
+                        StoreError::Invalid(format!("template `{name}` version {version}: {err}"))
+                    })?;
 
                 versions.push(Stored {
                     meta,
@@ -332,8 +340,6 @@ impl TemplateStore {
         note: Option<String>,
         now_ms: u64,
     ) -> Result<VersionMeta, StoreError> {
-        let mut guard = self.lock();
-
         if !valid_name(name) {
             return Err(StoreError::InvalidName(name.to_owned()));
         }
@@ -341,11 +347,14 @@ impl TemplateStore {
             return Err(StoreError::TooLarge);
         }
 
+        // Parse and check before taking the lock that printing waits on.
         let template =
             Template::from_json(json).map_err(|err| StoreError::Invalid(err.to_string()))?;
         template
             .validate()
             .map_err(|err| StoreError::Invalid(err.to_string()))?;
+
+        let mut guard = self.lock();
 
         let next_version = match guard.get(name).and_then(|list| list.last()) {
             Some(last) => last.meta.version.checked_add(1).ok_or_else(|| {
@@ -471,10 +480,19 @@ impl TemplateStore {
             let mut prev_meta = list[idx].meta.clone();
             prev_meta.state = VersionState::Superseded;
             let prev_version = prev_meta.version;
-            write_meta_atomic(
+            // The approval is already on disk and wins on reload (the newest
+            // approved version prints), so a failure here must not report
+            // the approval as failed.
+            if let Err(e) = write_meta_atomic(
                 &template_dir.join(format!("{prev_version}.meta.json")),
                 &prev_meta,
-            )?;
+            ) {
+                tracing::error!(
+                    template = name,
+                    version = prev_version,
+                    "could not mark the previous version superseded; it will be on restart: {e}"
+                );
+            }
             list[idx].meta = prev_meta;
             Some(prev_version)
         } else {
@@ -533,26 +551,7 @@ impl TemplateStore {
     }
 }
 
-fn tmp_path(target: &Path) -> PathBuf {
-    let mut os = target.as_os_str().to_os_string();
-    os.push(".tmp");
-    PathBuf::from(os)
-}
-
-fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = tmp_path(target);
-    let write_res = (|| -> io::Result<()> {
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    fs::rename(&tmp, target)
-}
+use crate::fsutil::write_atomic;
 
 fn write_meta_atomic(target: &Path, meta: &VersionMeta) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
