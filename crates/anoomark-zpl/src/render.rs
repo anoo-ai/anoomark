@@ -31,6 +31,10 @@ pub enum Shape {
         w: f64,
         /// Text to draw.
         text: String,
+        /// A fixed-pitch bitmap font (A–H): every character takes `w`
+        /// times [`FONT0_ADVANCE`]. Otherwise characters have their own
+        /// advances, as in the scalable font 0 (see [`text_width`]).
+        mono: bool,
         /// Clockwise rotation in degrees (0, 90, 180 or 270). For rotated
         /// text, (x, y) is where the unrotated top-left corner ends up.
         rotation: u16,
@@ -1244,11 +1248,12 @@ impl State {
                         h: self.font_h,
                         w: self.font_w,
                         text,
+                        mono: false,
                         rotation: 0,
                     });
                 }
                 None => {
-                    let width = char_width(self.font_h, self.font_w) * text.chars().count() as f64;
+                    let width = text_width(self.font_h, self.font_w, self.mono_font(), &text);
                     let x = if self.right_justify { x - width } else { x };
                     if baseline {
                         self.next_text = Some((x + width, y));
@@ -1260,6 +1265,7 @@ impl State {
                         h: self.font_h,
                         w: self.font_w,
                         text,
+                        mono: self.mono_font(),
                         rotation: 0,
                     });
                 }
@@ -1281,7 +1287,7 @@ impl State {
                         y -= step * (b.lines as f64 - 1.0) + self.font_h;
                     }
                     for (i, line) in lines.into_iter().enumerate() {
-                        let lw = cw * line.chars().count() as f64;
+                        let lw = text_width(self.font_h, self.font_w, self.mono_font(), &line);
                         let dx = match b.align {
                             'C' => ((b.width - lw) / 2.0).max(0.0),
                             'R' => (b.width - lw).max(0.0),
@@ -1293,6 +1299,7 @@ impl State {
                             h: self.font_h,
                             w: self.font_w,
                             text: line,
+                            mono: self.mono_font(),
                             rotation: 0,
                         });
                     }
@@ -1365,6 +1372,7 @@ impl State {
                                 h: th,
                                 w: 0.0,
                                 text,
+                                mono: false,
                                 rotation: 0,
                             });
                         }
@@ -1513,6 +1521,11 @@ impl State {
         self.block = None;
         self.font_h = self.default_h;
         self.font_w = self.default_w;
+    }
+
+    /// Whether the current field font is a fixed-pitch bitmap font.
+    fn mono_font(&self) -> bool {
+        bitmap_font(self.font).is_some()
     }
 
     fn set_orient(&mut self, arg: Option<&&str>) {
@@ -1707,6 +1720,7 @@ impl State {
                 h: th,
                 w: 0.0,
                 text: sym.digits,
+                mono: false,
                 rotation: 0,
             });
         }
@@ -1724,6 +1738,7 @@ impl State {
             h: th,
             w: 0.0,
             text,
+            mono: false,
             rotation: 0,
         });
     }
@@ -2015,8 +2030,14 @@ fn extent(s: &Shape) -> (f64, f64, f64, f64) {
         }
         Shape::Paint { shape, .. } => extent(shape),
         Shape::Text {
-            x, y, h, w, text, ..
-        } => (*x, *y, char_width(*h, *w) * text.chars().count() as f64, *h),
+            x,
+            y,
+            h,
+            w,
+            text,
+            mono,
+            ..
+        } => (*x, *y, text_width(*h, *w, *mono, text), *h),
     }
 }
 
@@ -2033,6 +2054,44 @@ fn char_width(h: f64, w: f64) -> f64 {
 
 /// Average advance of scalable font 0 per dot of character width.
 pub const FONT0_ADVANCE: f64 = 0.55;
+
+/// Relative advance widths of printable ASCII (space to `~`) for a bold
+/// sans in the Helvetica/Arial metric family, in thousandths of an em.
+/// Taken from the public metrics of Liberation Sans Bold (SIL OFL 1.1),
+/// which is metric-compatible with Arial; no printer font is used.
+const FONT0_WIDTHS: [u16; 95] = [
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278,
+    278, // ' '..'/'
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584,
+    611, // '0'..'?'
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722,
+    778, // '@'..'O'
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584,
+    556, // 'P'..'_'
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611,
+    611, // '`'..'o'
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, // 'p'..'~'
+];
+
+/// Width in dots of `text` at height `h` and width `w` (0: proportional
+/// to the height). A fixed-pitch bitmap font (`mono`) gives every
+/// character the same advance. In scalable font 0 Characters have their own
+/// advances, so narrow ones such as `I`, `t`, `:` and spaces take less
+/// room than wide ones: a caption like `Item: ` ends where a printer
+/// would end it instead of running into the value placed after it. A
+/// digit keeps the average advance [`FONT0_ADVANCE`].
+pub fn text_width(h: f64, w: f64, mono: bool, text: &str) -> f64 {
+    if mono {
+        return char_width(h, w) * text.chars().count() as f64;
+    }
+    let per_em = char_width(h, w) / 556.0;
+    text.chars()
+        .map(|c| {
+            let i = (c as u32).wrapping_sub(32) as usize;
+            f64::from(FONT0_WIDTHS.get(i).copied().unwrap_or(556)) * per_em
+        })
+        .sum()
+}
 
 #[cfg(test)]
 mod tests {
@@ -2084,7 +2143,9 @@ mod tests {
             203,
         );
         let t = texts(&l);
-        assert_eq!(t[0], (49.0, 0.0, "ab".into()));
+        // "ab" is 1167/1000 em of font 0 at 11 dots a digit: 23.1 dots.
+        assert!((t[0].0 - 48.46).abs() < 0.01, "{:?}", t[0]);
+        assert_eq!((t[0].1, t[0].2.as_str()), (0.0, "ab"));
         assert_eq!(t[1].2, "ab cd ef gh ij kl", "next field is not wrapped");
     }
 

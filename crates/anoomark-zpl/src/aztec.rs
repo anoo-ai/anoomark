@@ -21,6 +21,8 @@ use std::fmt;
 pub enum AztecError {
     /// The data does not fit the requested or the largest symbol.
     TooLong,
+    /// There is no data: a symbol needs at least one data word.
+    Empty,
     /// The size parameter is not a ZPL `^BO` size (0, 1–99, 101–104,
     /// 201–232).
     BadSize(u16),
@@ -30,6 +32,7 @@ impl fmt::Display for AztecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AztecError::TooLong => write!(f, "data too long for the Aztec symbol"),
+            AztecError::Empty => write!(f, "no data for the Aztec symbol"),
             AztecError::BadSize(s) => write!(f, "unsupported Aztec size {s}"),
         }
     }
@@ -409,9 +412,14 @@ fn total_bits(layers: usize, compact: bool) -> usize {
 ///
 /// # Errors
 ///
-/// [`AztecError`] when the size is not supported or the data does not fit.
+/// [`AztecError`] when the size is not supported, there is no data or
+/// the data does not fit.
 pub fn encode(data: &[u8], size: u16) -> Result<Symbol, AztecError> {
     let bits = high_level(data);
+    if data.is_empty() {
+        // The mode message counts data words from one.
+        return Err(AztecError::Empty);
+    }
     let (compact, layers, stuffed) = match size {
         0..=99 => {
             let percent = if size == 0 { 23 } else { usize::from(size) };
@@ -590,6 +598,18 @@ pub fn encode(data: &[u8], size: u16) -> Result<Symbol, AztecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_data_is_an_error_not_a_panic() {
+        // Found by fuzzing zpl_import: the mode message stores the data
+        // word count minus one.
+        for size in [0, 50, 101, 104, 201, 232] {
+            assert!(
+                matches!(encode(b"", size), Err(AztecError::Empty)),
+                "{size}"
+            );
+        }
+    }
 
     #[test]
     fn stuffing_breaks_runs() {
