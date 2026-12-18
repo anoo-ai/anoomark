@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Preflight check before printing: `anoomark check` (ZPL, or a template with data) and the new `anoomark-check` crate (MIT OR Apache-2.0). Every barcode is read back from the printed dots with an independent decoder (rxing) and compared with its data; quiet zones are checked for marks, text and the label edge; anything cut off at the edge, bars under 0.19 mm, invalid GS1 data and broken GS1 pairing across the label are reported. Findings have a severity, a stable code and a plain-language message; `--json` gives the report as JSON and the command exits 1 on errors. All 10 real-world labels, the 10 example labels and 18 of 19 carrier labels pass; the 19th really has a graphic printed across a barcode. See [docs/check.md](docs/check.md).
+- `anoomark-zpl`: `Label::symbols` lists every barcode drawn (symbology, box, X dimension, rotation, expected data, GS1, field shapes); `Shape::bounds` gives a shape's box, rotated text included.
+
 ### Fixed
 - Preview: text in scalable font 0 now gives each character its own advance (narrow `I`, `t`, `:` and spaces, wide `M`, `W`), from the public metrics of Liberation Sans Bold, instead of one average width for all. Captions such as `Item:` on the Dynamics 365 license plate label no longer run into the value placed after them; trailing spaces no longer stretch the drawn text. Bitmap fonts A–H stay fixed-pitch. The label D365 sent during the live mobile receiving test is now a regression test ([fixture](crates/anoomark-zpl/tests/fixtures/d365/README.md)).
 

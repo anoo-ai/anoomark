@@ -55,6 +55,10 @@ anoomark compile examples/templates/product-serial-4x2.json \
 # Preview any ZPL as a true-to-scale SVG, no printer needed
 anoomark preview label.zpl -o label.svg
 
+# Preflight check: read back every barcode, check quiet zones, edges,
+# bar widths and GS1 data; exit status 1 on errors (--json for programs)
+anoomark check label.zpl
+
 # Lint ZPL: list commands the previewer does not support or approximates
 anoomark lint label.zpl
 
@@ -142,6 +146,7 @@ flowchart LR
 |---|---|
 | [`anoomark-core`](crates/anoomark-core) | Template model, data binding, compilation to printer languages |
 | [`anoomark-zpl`](crates/anoomark-zpl) | ZPL parser, linter and SVG preview renderer; Code 128 encoder |
+| [`anoomark-check`](crates/anoomark-check) | Preflight check: barcode read-back, quiet zones, label edges, bar widths, GS1 data (MIT OR Apache-2.0) |
 | [`anoomark-gs1`](crates/anoomark-gs1) | GS1 element strings and Digital Link URIs: parse, validate, convert (MIT OR Apache-2.0) |
 | [`anoomark-d365`](crates/anoomark-d365) | Dynamics 365 external label service request parsing and simulation |
 | [`anoomark-agent`](crates/anoomark-agent) | Edge agent: HTTP API, spool, per-printer queues |
@@ -160,7 +165,7 @@ Copyright (c) 2026 ANOO Intelligence, LLC. AnooMark is dual-licensed (see [NOTIC
 - **Open source:** [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Free to use, modify and run, including in production. If you modify it and offer it to others over a network, you share your changes under the same license.
 - **Commercial:** for embedding AnooMark in proprietary products or services without AGPL obligations, see [COMMERCIAL.md](COMMERCIAL.md).
 
-**Permissive libraries:** the reusable standards code is being split out under `MIT OR Apache-2.0` so any project can use it. So far: [`anoomark-zpl`](crates/anoomark-zpl) (ZPL parser, linter and SVG preview renderer) and [`anoomark-gs1`](crates/anoomark-gs1) (GS1 element strings and Digital Link URIs).
+**Permissive libraries:** the reusable standards code is being split out under `MIT OR Apache-2.0` so any project can use it. So far: [`anoomark-zpl`](crates/anoomark-zpl) (ZPL parser, linter and SVG preview renderer), [`anoomark-gs1`](crates/anoomark-gs1) (GS1 element strings and Digital Link URIs) and [`anoomark-check`](crates/anoomark-check) (preflight label check).
 
 Once we accept outside contributions, they will be accepted under our [Contributor License Agreement](CLA.md), which is what makes the commercial option possible. The CLA includes a commitment that every contribution stays available under an open-source license.
 
