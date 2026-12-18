@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
+Pre-alpha. The first release tested against a live Dynamics 365 environment: a free D365 Supply Chain Management trial printed through the AnooMark agent from the browser (ZPL and variables layouts) and from the Warehouse Management mobile app during purchase-order receiving, to the AnooMark printer emulator ([results](docs/poc/results.md)). Not yet tested on a physical printer. Also new: label template versions with four-eyes approval, a tamper-evident audit log, a label review page, webhook alerts, a fleet view, a failover pair, install and upgrade scripts, and preview and import of real-world ZPL including 19 carrier labels.
+
+### Upgrading from 0.1.0
+- An agent with no `users` and no shared secret now refuses requests that are not addressed to localhost, and write requests that are not JSON. Set a secret or users before exposing the agent on a network.
+- Failover is new in this release; a standby waits for an administrator unless `takeover = "automatic"`.
+
 ### Added
 - 19 real carrier labels (UPS, UPS SurePost, FedEx, USPS, DHL Paket, DHL Parcel UK, DPD, GLS, Amazon Shipping, Swiss Post, Posten, Pocztex and others) from the MIT-licensed [zebrash](https://github.com/ingridhq/zebrash) test set, as carrier systems send them to printers ([sources](crates/anoomark-zpl/tests/fixtures/carriers/README.md)). In CI every barcode on them is read back with rxing, and each label is imported, compiled back and compared dot for dot: all 19 are identical.
 - Preview: Aztec Code (`^BO`, new encoder `anoomark_zpl::aztec`, Apache-2.0 only, see NOTICE), graphic symbols (`^GS`), right-justified fields (`^FO`/`^FT` third parameter), `^FT` without a position (continues after the last text), Data Matrix with a fixed size (`^BX` columns and rows). Labels without `^LL` are as long as what they draw.
@@ -94,5 +102,6 @@ First tagged release. Pre-alpha: APIs and the template format will change before
 - `anoomark` CLI: `compile`, `preview`, `lint`, `send`.
 - WebAssembly build of the core crates in CI.
 
-[Unreleased]: https://github.com/anoo-ai/anoomark/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/anoo-ai/anoomark/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/anoo-ai/anoomark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/anoo-ai/anoomark/releases/tag/v0.1.0
