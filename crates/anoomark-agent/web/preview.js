@@ -27,6 +27,9 @@
     reviewNote: $("review-note"),
     authorWarn: $("author-warn"),
     approveBtn: $("approve-btn"),
+    checkWarn: $("check-warn"),
+    overrideWrap: $("override-wrap"),
+    overrideCheck: $("override-check"),
     rejectBtn: $("reject-btn"),
   };
 
@@ -45,6 +48,8 @@
     blobUrls: new Map(),
     debounceTimer: null,
     previewSeq: 0,
+    // Label check report of the selected version, from its preview.
+    selectedCheck: null,
   };
 
   function setStatus(msg, kind = "") {
@@ -267,6 +272,7 @@
 
   async function selectVersion(version) {
     state.selectedVersion = version;
+    state.selectedCheck = null;
     state.selectedMeta = state.versions.find((v) => v.version === version) || null;
     renderVersionTable(version);
     renderReviewBox();
@@ -393,6 +399,8 @@
     size.textContent = `Size: ${result.width_mm} × ${result.height_mm} mm`;
     paneEl.appendChild(size);
 
+    if (result.check) renderCheck(paneEl, result.check);
+
     if (Array.isArray(result.warnings) && result.warnings.length) {
       const ul = document.createElement("ul");
       ul.className = "warnings";
@@ -411,6 +419,42 @@
     pre.textContent = result.zpl || "";
     det.append(sum, pre);
     paneEl.appendChild(det);
+  }
+
+  function checkErrors(check) {
+    return check && Array.isArray(check.findings)
+      ? check.findings.filter((f) => f.severity === "error").length
+      : 0;
+  }
+
+  // The preflight check: barcodes read back, quiet zones, edges, bar widths, GS1 data.
+  function renderCheck(paneEl, check) {
+    const findings = Array.isArray(check.findings) ? check.findings : [];
+    const errors = checkErrors(check);
+    const warnings = findings.length - errors;
+    const symbols = Array.isArray(check.symbols) ? check.symbols.length : 0;
+    const box = document.createElement("div");
+    box.className = `check ${errors ? "fail" : warnings ? "warn" : "pass"}`;
+    const head = document.createElement("p");
+    const read = symbols ? `${check.symbols_read} of ${symbols} barcode(s) read back` : "no barcodes";
+    if (errors) {
+      head.textContent = `Label check: ${errors} error(s), ${warnings} warning(s); ${read}.`;
+    } else if (warnings) {
+      head.textContent = `Label check passed with ${warnings} warning(s); ${read}.`;
+    } else {
+      head.textContent = `Label check passed; ${read}.`;
+    }
+    box.appendChild(head);
+    if (findings.length) {
+      const ul = document.createElement("ul");
+      for (const f of findings) {
+        const li = document.createElement("li");
+        li.textContent = `${f.severity === "error" ? "Error" : "Warning"} (${f.code}): ${f.message}`;
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+    paneEl.appendChild(box);
   }
 
   async function fetchPreview(version) {
@@ -478,6 +522,8 @@
 
     const [ap, sp] = await Promise.all([approvedPromise, selectedPromise]);
     if (seq !== state.previewSeq) return;
+    state.selectedCheck = sp.ok ? sp.r.check || null : null;
+    updateApproveState();
 
     if (ap.empty) {
       fillPane(els.paneApproved, "approved", approvedTitle, null, null, "No approved version yet.");
@@ -514,6 +560,26 @@
     els.authorWarn.classList.toggle("hidden", !isAuthor);
     els.rejectBtn.textContent = isAuthor ? "Withdraw" : "Reject";
     els.rejectBtn.disabled = false;
+    els.overrideCheck.checked = false;
+    updateApproveState();
+  }
+
+  // Errors from the label check hold the Approve button until the approver
+  // ticks "Approve anyway" and writes why. The agent checks this again.
+  function updateApproveState() {
+    const meta = state.selectedMeta;
+    if (!meta || meta.state !== "draft" || els.reviewSection.classList.contains("hidden")) return;
+    const roles = (state.me && Array.isArray(state.me.roles)) ? state.me.roles : [];
+    const canApproveRole = roles.includes("admin") || roles.includes("approve");
+    const isAuthor = Boolean(state.me && state.me.name === meta.author);
+    const errors = checkErrors(state.selectedCheck);
+    const blocked = errors > 0 && !(els.overrideCheck.checked && els.reviewNote.value.trim());
+    els.checkWarn.classList.toggle("hidden", !errors);
+    els.checkWarn.textContent = errors
+      ? `The label check found ${errors} error(s) with this sample data. Fix the template, or tick "Approve anyway" and say why in the note.`
+      : "";
+    els.overrideWrap.classList.toggle("hidden", !errors || isAuthor || !canApproveRole);
+    els.approveBtn.disabled = isAuthor || !canApproveRole || blocked;
   }
 
   async function submitReview(action) {
@@ -535,7 +601,14 @@
       const enc = encodeURIComponent(name);
       await api(`/v1/templates/${enc}/versions/${encodeURIComponent(String(v))}/${action}`, {
         method: "POST",
-        body: { note: els.reviewNote.value },
+        body: action === "approve"
+          ? {
+            note: els.reviewNote.value,
+            data: collectSampleData(),
+            dpi: state.dpi,
+            override_check: els.overrideCheck.checked,
+          }
+          : { note: els.reviewNote.value },
       });
       await loadTemplates(true);
       const label = action === "approve"
@@ -573,6 +646,8 @@
   });
 
   els.approveBtn.addEventListener("click", () => submitReview("approve"));
+  els.reviewNote.addEventListener("input", updateApproveState);
+  els.overrideCheck.addEventListener("change", updateApproveState);
   els.rejectBtn.addEventListener("click", () => submitReview("reject"));
 
   const saved = sessionStorage.getItem(TOKEN_KEY);

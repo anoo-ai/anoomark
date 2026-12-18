@@ -19,6 +19,7 @@ path = "src/main.rs"
 anoomark-core.workspace = true
 anoomark-d365.workspace = true
 anoomark-zpl.workspace = true
+anoomark-check.workspace = true
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-ring"] }
 rustls.workspace = true
 serde.workspace = true

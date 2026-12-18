@@ -142,6 +142,13 @@ tbody tr.selected { background: var(--row-sel); }
 .meta-line { margin: 8px 0 4px; font-size: 0.88rem; color: var(--muted); }
 .warnings { margin: 6px 0; padding-left: 18px; color: var(--warn-fg); font-size: 0.88rem; }
 .pane-error { color: var(--err-fg); margin: 8px 0; font-size: 0.9rem; }
+.check { margin: 8px 0; padding: 6px 10px; border-radius: 4px; font-size: 0.88rem; border: 1px solid var(--border); }
+.check.pass { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-fg); }
+.check.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-fg); }
+.check.fail { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-fg); }
+.check p { margin: 0; font-weight: 600; }
+.check ul { margin: 4px 0 0; padding-left: 18px; }
+.override { display: flex; gap: 6px; align-items: center; margin-top: 8px; font-size: 0.9rem; }
 .pane-empty { color: var(--muted); margin: 16px 0; }
 details { margin-top: 8px; }
 summary { cursor: pointer; font-size: 0.88rem; font-weight: 600; color: var(--muted); }
@@ -229,6 +236,8 @@ footer { text-align: center; font-size: 0.85rem; color: var(--muted); }
         <textarea id="review-note" maxlength="1000"></textarea>
       </div>
       <p id="author-warn" class="note-msg hidden">You wrote this version; someone else must approve it.</p>
+      <p id="check-warn" class="note-msg hidden"></p>
+      <label id="override-wrap" class="override hidden"><input type="checkbox" id="override-check"> Approve anyway; the note says why</label>
       <div class="review-actions">
         <button type="button" id="approve-btn" class="primary"></button>
         <button type="button" id="reject-btn" class="danger">Reject</button>
