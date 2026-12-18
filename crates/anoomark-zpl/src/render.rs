@@ -1464,10 +1464,19 @@ impl State {
         for p in problems {
             self.warn(cmd, p);
         }
+        // The encoder's macro 05/06 shortcut drops the last two bytes of
+        // any data with the macro header, and panics on short data; use it
+        // only for a complete macro (header ... RS EOT), where it is exact.
+        let macro_ok = [&b"[)>\x1e05\x1d"[..], b"[)>\x1e06\x1d"]
+            .iter()
+            .any(|h| bytes.starts_with(h))
+            && bytes.ends_with(b"\x1e\x04")
+            && bytes.len() >= 9;
         let build = |list: SymbolList| {
             DataMatrixBuilder::new()
                 .with_symbol_list(list)
                 .with_fnc1_start(gs1)
+                .with_macros(macro_ok)
                 .encode(&bytes)
         };
         let built = match size {
@@ -1980,6 +1989,23 @@ mod tests {
         let px = grid(&l, 10.0, 20.0, 4.0, 14);
         let got = datamatrix::DataMatrix::decode(&px, 14).unwrap();
         assert_eq!(got, b"SN 0001234");
+    }
+
+    #[test]
+    fn data_matrix_macro_header_keeps_all_data() {
+        // Found by fuzzing: a macro 06 header without its trailer.
+        for (data, want) in [
+            ("[)>_1E06_1Dr", &b"[)>\x1e06\x1dr"[..]),
+            ("[)>_1E06_1DABC", b"[)>\x1e06\x1dABC"),
+            ("[)>_1E06_1DABC_1E_04", b"[)>\x1e06\x1dABC\x1e\x04"),
+        ] {
+            let l = render(&format!("^XA^FO10,20^BXN,4,200^FH^FD{data}^FS^XZ"), 203);
+            assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+            let n = (rects(&l).iter().map(|r| r.0 + r.2).fold(0.0, f64::max) - 10.0) / 4.0;
+            let px = grid(&l, 10.0, 20.0, 4.0, n as usize);
+            let got = datamatrix::DataMatrix::decode(&px, n as usize).unwrap();
+            assert_eq!(got, want);
+        }
     }
 
     #[test]

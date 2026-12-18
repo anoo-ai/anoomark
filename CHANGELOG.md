@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Failover: a standby no longer takes over by itself unless `takeover = "automatic"`. By default it reports a silent primary and waits for an administrator, so a network split cannot print the same labels twice. **Existing standbys that relied on automatic takeover must add `takeover = "automatic"`.**
 
 ### Fixed
+- Data Matrix: data starting with a macro 05/06 header (`[)>` RS `06` GS) but without the closing RS EOT lost its last two bytes, and short data of that kind crashed the preview and import (found by fuzzing). The macro shortcut is now used only for complete macros.
 - PDF417: a byte shift inside text compaction no longer resets the text sub-mode, which garbled FedEx labels.
 - Preview: rotated `^FT` fields turn about their anchor; a `^XA` inside an open format is ignored; a format holding only comments (`^FX`) no longer counts as the label; fractional positions and box sizes snap to whole printer dots; font 0 character widths follow the printer's proportions more closely.
 - Templates: control characters in field data (tab, carriage return and others) are hex-escaped like `^`, `~` and `_`, so the printer no longer acts on them.
