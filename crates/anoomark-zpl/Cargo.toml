@@ -5,7 +5,7 @@ readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "MIT OR Apache-2.0"
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -20,3 +20,6 @@ qrcode.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "pdf417", "maxicode", "oned", "datamatrix", "qrcode"] }

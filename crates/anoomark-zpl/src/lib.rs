@@ -22,10 +22,15 @@
 pub mod code128;
 pub mod ean;
 pub mod gf;
+pub mod linear;
+pub mod maxicode;
 mod parse;
+pub mod pdf417;
+mod raster;
 mod render;
 pub mod status;
 mod svg;
 
 pub use parse::{parse, Command};
-pub use render::{render, Label, Shape, Warning};
+pub use raster::Raster;
+pub use render::{render, Label, Paint, Shape, Warning};

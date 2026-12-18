@@ -36,5 +36,7 @@ jobs:
           # trailer, which the action treats as a committer who must sign. An
           # AI model cannot sign a CLA or hold copyright. These entries contain
           # spaces, so they can never match a GitHub login. Approved by the
-          # maintainer on 2026-12-09.
-          allowlist: anoo-ai,dependabot[bot],Claude Opus*,Claude Sonnet*,Claude Haiku*,Claude Fable*
+          # maintainer on 2026-12-09. Commits authored by Claude itself use
+          # noreply@anthropic.com, which GitHub links to the login "claude";
+          # the maintainer approved listing that login on 2026-12-18.
+          allowlist: anoo-ai,dependabot[bot],claude,Claude Opus*,Claude Sonnet*,Claude Haiku*,Claude Fable*

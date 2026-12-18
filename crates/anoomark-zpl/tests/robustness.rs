@@ -11,6 +11,8 @@ const PIECES: &[&str] = &[
     "^BY", "^LH", "^LL", "^PW", "^CF", "^CC", "~CC", "^CT", "~CT", "^FB", "^FR", "^GS",
     ",", "0", "1", "9", "-1", "99999999999", "1e9", "N", "R", "Y", "A", "Q", "M", "_",
     "_7E", "_", "\n", " ", "\u{0}", "é", "日本", "^", "~", "\\", "\"", "<", ">", "&",
+    "^B3", "^B2", "^B7", "^BD", "^BX", "^GC", "^GE", "^GD", "^XG", "~DG", "^DF", "^XF", "^FN",
+    "^SN", "^LR", "^A@", "^AT", "^IM", "R:X.GRF", "2", "3", "4", "6", "8", "L", "W", "FF", "0001",
 ];
 
 struct Rng(u64);
@@ -33,6 +35,10 @@ fn exercise(zpl: &str) {
         let label = anoomark_zpl::render(zpl, dpi);
         let svg = label.to_svg();
         assert!(svg.starts_with("<svg"));
+        if label.width * label.height < 2_000_000.0 {
+            let r = label.rasterize(1.0);
+            assert_eq!(r.pixels.len(), r.width * r.height);
+        }
     }
     let _ = anoomark_zpl::parse(zpl);
 }
