@@ -299,6 +299,22 @@ fn error_correction(data: &[u16], level: u32) -> Vec<u16> {
         .collect()
 }
 
+/// Data codewords `data` needs, including the length descriptor.
+pub fn data_codewords(data: &[u8]) -> usize {
+    high_level(data).len() + 1
+}
+
+/// The error correction level ISO/IEC 15438 recommends for a symbol with
+/// `data_codewords` data codewords.
+pub fn recommended_level(data_codewords: usize) -> u32 {
+    match data_codewords {
+        0..=40 => 2,
+        41..=160 => 3,
+        161..=320 => 4,
+        _ => 5,
+    }
+}
+
 /// Encode `data` at security `level` (0–8). `columns` and `rows` fix the
 /// shape; otherwise the symbol is about twice as many columns as rows.
 pub fn encode(

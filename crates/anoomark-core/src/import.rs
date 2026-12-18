@@ -14,8 +14,11 @@
 //! What is not understood is kept out of the template and reported in
 //! [`Import::warnings`], so nothing is dropped silently.
 
-use anoomark_zpl::{parse, Command};
+use std::collections::{BTreeSet, HashMap};
 
+use anoomark_zpl::{object_name, split_formats, Command};
+
+use crate::model::Diagonal;
 use crate::{Align, Element, FieldDef, Symbology, Template, TextWrap};
 
 /// The result of importing ZPL.
@@ -31,10 +34,68 @@ pub struct Import {
 #[derive(Clone, Copy, PartialEq)]
 enum Pending {
     None,
-    Code128 { h: f64, hr: bool, gs1: bool },
-    Qr { mag: u32 },
-    Retail { sym: Symbology, h: f64, hr: bool },
-    DataMatrix { mag: u32, esc: char },
+    Code128 {
+        h: f64,
+        hr: bool,
+        gs1: bool,
+    },
+    Qr {
+        mag: u32,
+    },
+    Retail {
+        sym: Symbology,
+        h: f64,
+        hr: bool,
+    },
+    DataMatrix {
+        mag: u32,
+        esc: char,
+    },
+    TwoWidth {
+        sym: Symbology,
+        h: f64,
+        hr: bool,
+        check: bool,
+    },
+    Pdf417 {
+        cols: Option<u8>,
+        security: Option<u8>,
+        row_h: Option<u8>,
+    },
+    MaxiCode {
+        mode: u8,
+    },
+}
+
+/// A barcode element with the options that only some symbologies use
+/// left at their defaults.
+#[allow(clippy::too_many_arguments)]
+fn barcode(
+    x_mm: f64,
+    y_mm: f64,
+    symbology: Symbology,
+    height_mm: f64,
+    module_dots: u32,
+    human_readable: bool,
+    content: String,
+    rotation: u16,
+) -> Element {
+    Element::Barcode {
+        x_mm,
+        y_mm,
+        symbology,
+        height_mm,
+        module_dots,
+        human_readable,
+        content,
+        rotation,
+        check_digit: false,
+        columns: None,
+        security_level: None,
+        mode: None,
+        ratio: None,
+        row_height: None,
+    }
 }
 
 struct State {
@@ -58,6 +119,17 @@ struct State {
     elements: Vec<Element>,
     fields: Vec<FieldDef>,
     warnings: Vec<String>,
+    /// `^FR` on the current field.
+    reverse: bool,
+    /// `^BY` wide-to-narrow ratio.
+    ratio: f64,
+    /// Built-in fonts other than 0 that were mapped to font 0.
+    fonts_mapped: BTreeSet<char>,
+    /// Graphics downloaded with `~DG`: total bytes, bytes per row, data.
+    graphics: HashMap<String, (usize, usize, String)>,
+    /// Values a recall format (`^XF`) gave `^FN` fields; they become the
+    /// fields' defaults.
+    fn_defaults: HashMap<u32, String>,
 }
 
 fn orient(c: Option<char>) -> Option<u16> {
@@ -132,20 +204,41 @@ impl State {
                 }
             }
             "CF" => {
-                if let Some(h) = n(1) {
-                    self.default_h = h;
+                let f = cmd.params.chars().next().filter(|c| *c != ',');
+                match f.and_then(|f| anoomark_zpl::builtin_font_size(f, n(1), n(2))) {
+                    Some((h, _)) => {
+                        self.default_h = h;
+                        self.fonts_mapped.extend(f.map(|c| c.to_ascii_uppercase()));
+                    }
+                    None => {
+                        if let Some(h) = n(1) {
+                            self.default_h = h;
+                        }
+                    }
                 }
                 self.font_h = self.default_h;
             }
-            "A" => {
-                self.font_h = n(1).unwrap_or(self.default_h);
-                self.orient = orient(cmd.params.chars().nth(1)).unwrap_or(self.default_orient);
-                if !cmd.params.starts_with('0') {
-                    self.warn(cmd, "font mapped to the scalable font 0");
-                }
+            "A" | "A@" => {
+                // ^A<font><o>,h,w; ^A@<o>,h,w,<font file> is a downloaded
+                // font, imported as font 0 at the same height.
+                let (f, o) = if cmd.name == "A@" {
+                    ('0', cmd.params.chars().next())
+                } else {
+                    let mut c = cmd.params.chars();
+                    (c.next().unwrap_or('0').to_ascii_uppercase(), c.next())
+                };
+                self.font_h = match anoomark_zpl::builtin_font_size(f, n(1), n(2)) {
+                    Some((h, _)) => {
+                        self.fonts_mapped.insert(f);
+                        h
+                    }
+                    None => n(1).unwrap_or(self.default_h),
+                };
+                self.orient = orient(o).unwrap_or(self.default_orient);
             }
             "BY" => {
                 self.module = n(0).map_or(self.module, |m| m.clamp(1.0, 10.0) as u32);
+                self.ratio = n(1).map_or(self.ratio, |r| (r.clamp(2.0, 3.0) * 10.0).round() / 10.0);
                 self.bar_h = n(2).unwrap_or(self.bar_h);
             }
             "BC" => {
@@ -176,6 +269,58 @@ impl State {
                     hr: a.get(2).is_none_or(|v| *v != "N"),
                 };
             }
+            "B3" | "B2" => {
+                // ^B3o,e,h,f,g (Code 39) and ^B2o,h,f,g,e (Interleaved 2 of 5).
+                let a = cmd.args();
+                self.orient =
+                    orient(a.first().and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+                let code39 = cmd.name == "B3";
+                let (hi, fi, ei) = if code39 { (2, 3, 1) } else { (1, 2, 4) };
+                self.pending = Pending::TwoWidth {
+                    sym: if code39 {
+                        Symbology::Code39
+                    } else {
+                        Symbology::Itf
+                    },
+                    h: n(hi).unwrap_or(self.bar_h),
+                    hr: a.get(fi).is_none_or(|v| *v != "N"),
+                    check: a.get(ei).is_some_and(|v| *v == "Y"),
+                };
+                if a.get(fi + 1).is_some_and(|v| *v == "Y") {
+                    self.warn(cmd, "interpretation line above the bars imported as below");
+                }
+            }
+            "B7" => {
+                let a = cmd.args();
+                self.orient =
+                    orient(a.first().and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+                self.pending = Pending::Pdf417 {
+                    cols: n(3).filter(|c| (1.0..=30.0).contains(c)).map(|c| c as u8),
+                    security: n(2).map(|s| s.clamp(0.0, 8.0) as u8),
+                    // h, else the ^BY height, times the module.
+                    row_h: Some(n(1).unwrap_or(self.bar_h).clamp(1.0, 255.0) as u8),
+                };
+                if n(4).is_some() || a.get(5).is_some_and(|t| *t == "Y") {
+                    self.warn(
+                        cmd,
+                        "PDF417 rows and truncation are chosen automatically on compile",
+                    );
+                }
+            }
+            "BD" => {
+                self.orient = 0;
+                let mode = n(0).map_or(2, |m| m as u8);
+                if !matches!(mode, 2 | 3 | 4 | 6) {
+                    self.warn(cmd, "MaxiCode mode 5 is not supported; imported as mode 4");
+                }
+                self.pending = Pending::MaxiCode {
+                    mode: if matches!(mode, 2 | 3 | 4 | 6) {
+                        mode
+                    } else {
+                        4
+                    },
+                };
+            }
             "BQ" => {
                 self.orient = 0;
                 self.pending = Pending::Qr {
@@ -204,6 +349,56 @@ impl State {
                 self.field = Some((digits.parse().unwrap_or(0), prompt));
             }
             "GF" => self.graphic(cmd),
+            "XG" | "IM" => self.stored_graphic(cmd),
+            "FR" => self.reverse = true,
+            "SN" => {
+                let start = cmd.params.split(',').next().unwrap_or("");
+                self.data = Some(self.decode(start));
+                self.warn(
+                    cmd,
+                    "serial number (^SN) imported as its starting value; use a field for the serial",
+                );
+            }
+            "LR" => {
+                if cmd.params.trim().eq_ignore_ascii_case("Y") {
+                    self.warn(cmd, "reverse label (^LRY) is not imported");
+                }
+            }
+            "GC" | "GE" => {
+                let (x, y) = self.origin;
+                let (w, h, t) = if cmd.name == "GC" {
+                    let d = n(0).unwrap_or(3.0).max(3.0);
+                    (d, d, n(1).unwrap_or(1.0).max(1.0))
+                } else {
+                    let t = n(2).unwrap_or(1.0).max(1.0);
+                    (n(0).unwrap_or(t).max(3.0), n(1).unwrap_or(t).max(3.0), t)
+                };
+                self.elements.push(Element::Ellipse {
+                    x_mm: self.mm(x),
+                    y_mm: self.mm(y),
+                    width_mm: self.mm(w),
+                    height_mm: self.mm(h),
+                    thickness_mm: self.mm(t),
+                });
+                self.shape_color(cmd, if cmd.name == "GC" { 2 } else { 3 });
+            }
+            "GD" => {
+                let (x, y) = self.origin;
+                let t = n(2).unwrap_or(1.0).max(1.0);
+                let left = cmd
+                    .args()
+                    .get(4)
+                    .is_some_and(|o| o.eq_ignore_ascii_case("L") || *o == "\\");
+                self.elements.push(Element::Line {
+                    x_mm: self.mm(x),
+                    y_mm: self.mm(y),
+                    width_mm: self.mm(n(0).unwrap_or(t).max(t)),
+                    height_mm: self.mm(n(1).unwrap_or(t).max(t)),
+                    thickness_mm: self.mm(t),
+                    direction: if left { Diagonal::Down } else { Diagonal::Up },
+                });
+                self.shape_color(cmd, 3);
+            }
             "FB" => {
                 let align = cmd
                     .args()
@@ -223,20 +418,28 @@ impl State {
             "GB" => {
                 let t = n(2).unwrap_or(1.0).max(1.0);
                 let (x, y) = self.origin;
+                let white = cmd
+                    .args()
+                    .get(3)
+                    .is_some_and(|c| c.eq_ignore_ascii_case("W"));
                 self.elements.push(Element::Box {
                     x_mm: self.mm(x),
                     y_mm: self.mm(y),
                     width_mm: self.mm(n(0).unwrap_or(t).max(t)),
                     height_mm: self.mm(n(1).unwrap_or(t).max(t)),
                     thickness_mm: self.mm(t),
+                    rounding: n(4).unwrap_or(0.0).clamp(0.0, 8.0) as u8,
+                    white,
                 });
-                if n(4).is_some_and(|r| r > 0.0) {
-                    self.warn(cmd, "rounded corners imported as square");
+                if self.reverse {
+                    self.warn(cmd, "reversed box imported as a black box");
                 }
             }
             // Printer settings, not part of the label design.
             "CI" | "PQ" | "PR" | "MD" | "MN" | "MT" | "MM" | "PO" | "PM" | "JM" | "FX" | "CC"
-            | "CT" | "LR" | "LS" | "LT" | "PON" | "SD" | "DF" | "XF" | "IL" | "MU" => {
+            | "CT" | "LS" | "LT" | "PON" | "SD" | "DF" | "XF" | "IL" | "MU" | "TA" | "JS"
+            | "JU" | "CD" | "" | "SZ" | "MF" | "JT" | "ML" | "PH" | "PP" | "CW" | "JJ" | "KD"
+            | "KL" | "NC" | "PF" | "DG" => {
                 if cmd.name == "LS" && n(0).is_some_and(|v| v != 0.0) {
                     self.warn(cmd, "label shift is a printer setting and was not imported");
                 }
@@ -245,6 +448,59 @@ impl State {
         }
         if cmd.name == "FS" {
             self.finish(cmd);
+        }
+    }
+
+    /// White line colour on `^GC`/`^GE`/`^GD` is not in the template model.
+    fn shape_color(&mut self, cmd: &Command, arg: usize) {
+        if cmd
+            .args()
+            .get(arg)
+            .is_some_and(|c| c.eq_ignore_ascii_case("W"))
+        {
+            self.warn(cmd, "white line colour imported as black");
+        }
+    }
+
+    /// `^XG`/`^IM`: a graphic downloaded earlier in the file with `~DG`.
+    fn stored_graphic(&mut self, cmd: &Command) {
+        let a = cmd.args();
+        let name = object_name(a.first().copied().unwrap_or(""));
+        let Some((total, per_row, data)) = self.graphics.get(&name).cloned() else {
+            return self.warn(
+                cmd,
+                "graphic stored on the printer, not in this file; not imported",
+            );
+        };
+        let mag = |i: usize| {
+            cmd.num(i)
+                .filter(|_| cmd.name == "XG")
+                .unwrap_or(1.0)
+                .clamp(1.0, 10.0)
+        };
+        let (mx, my) = (mag(1), mag(2));
+        if mx != my {
+            self.warn(
+                cmd,
+                "graphic stretched unevenly; imported with even scaling",
+            );
+        }
+        let bm = match anoomark_zpl::gf::decode_graphic_field(total, per_row, &data) {
+            Ok(bm) => bm,
+            Err(e) => return self.warn(cmd, &format!("graphic not imported: {e}")),
+        };
+        match crate::image::from_bitmap(&bm) {
+            Ok(png) => {
+                let (x, y) = self.origin;
+                self.elements.push(Element::Image {
+                    x_mm: self.mm(x),
+                    y_mm: self.mm(y),
+                    width_mm: self.mm((per_row * 8) as f64 * mx),
+                    png_base64: png,
+                    threshold: 128,
+                });
+            }
+            Err(e) => self.warn(cmd, &e.to_string()),
         }
     }
 
@@ -351,7 +607,52 @@ impl State {
     }
 
     fn decode(&self, raw: &str) -> String {
-        let Some(ind) = self.hex else {
+        decode_hex(raw, self.hex)
+    }
+
+    /// Remember a graphic downloaded with `~DGd:name,t,w,data`.
+    fn collect_download(&mut self, cmd: &Command) {
+        if cmd.name != "DG" {
+            return;
+        }
+        let mut parts = cmd.params.splitn(4, ',');
+        let name = object_name(parts.next().unwrap_or(""));
+        let total = parts.next().and_then(|v| v.trim().parse().ok());
+        let per_row = parts.next().and_then(|v| v.trim().parse().ok());
+        if let (Some(t), Some(w)) = (total, per_row) {
+            if self.graphics.len() < 64 {
+                self.graphics
+                    .insert(name, (t, w, parts.next().unwrap_or("").to_string()));
+            }
+        }
+    }
+
+    fn into_import(mut self, name: &str) -> Import {
+        if !self.fonts_mapped.is_empty() {
+            let list: Vec<String> = self.fonts_mapped.iter().map(char::to_string).collect();
+            self.warnings.push(format!(
+                "printer font{} {} mapped to the scalable font 0 at the same height",
+                if list.len() > 1 { "s" } else { "" },
+                list.join(", ")
+            ));
+        }
+        Import {
+            template: Template {
+                name: name.to_string(),
+                width_mm: self.mm(self.width),
+                height_mm: self.mm(self.height),
+                fields: self.fields,
+                elements: self.elements,
+            },
+            warnings: self.warnings,
+        }
+    }
+}
+
+/// Field data with `^FH` hex escapes (`_XX` for indicator `_`) resolved.
+fn decode_hex(raw: &str, hex: Option<char>) -> String {
+    {
+        let Some(ind) = hex else {
             return raw.to_string();
         };
         let mut bytes = Vec::with_capacity(raw.len());
@@ -376,7 +677,9 @@ impl State {
         }
         String::from_utf8_lossy(&bytes).into_owned()
     }
+}
 
+impl State {
     /// The element content: a placeholder for `^FN` fields, else the data.
     fn content(&mut self, cmd: &Command, data: Option<String>) -> Option<String> {
         if let Some((num, prompt)) = self.field.take() {
@@ -386,6 +689,7 @@ impl State {
                 if existing.is_some() {
                     name = format!("{name}_{}", self.fields.len() + 1);
                 }
+                let data = data.or_else(|| self.fn_defaults.get(&num).cloned());
                 self.fields.push(FieldDef {
                     name: name.clone(),
                     required: data.is_none(),
@@ -453,6 +757,7 @@ impl State {
         let block = self.block.take();
         let (x, mut y) = self.origin;
         let has_field = self.field.is_some();
+        let reverse = std::mem::take(&mut self.reverse);
         self.hex = None;
         if data.is_none() && !has_field {
             return;
@@ -482,6 +787,7 @@ impl State {
                     content,
                     rotation,
                     wrap: block,
+                    reverse,
                 }
             }
             Pending::Code128 { h, hr, gs1 } => {
@@ -506,46 +812,46 @@ impl State {
                     }
                     None => (Symbology::Code128, strip_invocations(&content)),
                 };
-                Element::Barcode {
+                barcode(
                     x_mm,
-                    y_mm: self.mm(y.max(0.0)),
+                    self.mm(y.max(0.0)),
                     symbology,
-                    height_mm: self.mm(h),
+                    self.mm(h),
                     module_dots,
-                    human_readable: hr,
+                    hr,
                     content,
                     rotation,
-                }
+                )
             }
             Pending::Retail { sym, h, hr } => {
                 if self.baseline && rotation == 0 {
                     y -= h;
                 }
-                Element::Barcode {
+                barcode(
                     x_mm,
-                    y_mm: self.mm(y.max(0.0)),
-                    symbology: sym,
-                    height_mm: self.mm(h),
+                    self.mm(y.max(0.0)),
+                    sym,
+                    self.mm(h),
                     module_dots,
-                    human_readable: hr,
+                    hr,
                     content,
                     rotation,
-                }
+                )
             }
-            Pending::Qr { mag } => Element::Barcode {
+            Pending::Qr { mag } => barcode(
                 x_mm,
-                y_mm: self.mm(y),
-                symbology: Symbology::Qr,
-                height_mm: 0.0,
-                module_dots: mag,
-                human_readable: false,
+                self.mm(y),
+                Symbology::Qr,
+                0.0,
+                mag,
+                false,
                 // "QA," = error level and input mode, added back on compile.
-                content: match content.split_once(',') {
+                match content.split_once(',') {
                     Some((hdr, rest)) if hdr.len() == 2 => rest.to_string(),
                     _ => content,
                 },
-                rotation: 0,
-            },
+                0,
+            ),
             Pending::DataMatrix { mag, esc } => {
                 let lead = format!("{esc}1");
                 let (symbology, content) = match content.strip_prefix(&lead) {
@@ -560,18 +866,92 @@ impl State {
                     }
                     None => (Symbology::DataMatrix, self.dm_unescape(cmd, &content, esc)),
                 };
-                Element::Barcode {
+                barcode(
                     x_mm,
-                    y_mm: self.mm(y),
+                    self.mm(y),
                     symbology,
-                    height_mm: 0.0,
-                    module_dots: mag,
-                    human_readable: false,
+                    0.0,
+                    mag,
+                    false,
                     content,
                     rotation,
+                )
+            }
+            Pending::TwoWidth { sym, h, hr, check } => {
+                if self.baseline && rotation == 0 {
+                    y -= h;
                 }
+                let mut el = barcode(
+                    x_mm,
+                    self.mm(y.max(0.0)),
+                    sym,
+                    self.mm(h),
+                    module_dots,
+                    hr,
+                    content,
+                    rotation,
+                );
+                let wide = self.ratio;
+                if let Element::Barcode {
+                    check_digit, ratio, ..
+                } = &mut el
+                {
+                    *check_digit = check;
+                    *ratio = Some(wide);
+                }
+                el
+            }
+            Pending::Pdf417 {
+                cols,
+                security,
+                row_h,
+            } => {
+                if self.baseline {
+                    self.warn(cmd, "PDF417 placed with ^FT is imported from its top");
+                }
+                let mut el = barcode(
+                    x_mm,
+                    self.mm(y.max(0.0)),
+                    Symbology::Pdf417,
+                    0.0,
+                    module_dots,
+                    false,
+                    content,
+                    rotation,
+                );
+                if let Element::Barcode {
+                    columns,
+                    security_level,
+                    row_height,
+                    ..
+                } = &mut el
+                {
+                    *columns = cols;
+                    *security_level = security;
+                    *row_height = row_h;
+                }
+                el
+            }
+            Pending::MaxiCode { mode } => {
+                let mut el = barcode(
+                    x_mm,
+                    self.mm(y.max(0.0)),
+                    Symbology::MaxiCode,
+                    0.0,
+                    module_dots,
+                    false,
+                    content,
+                    0,
+                );
+                if let Element::Barcode { mode: m, .. } = &mut el {
+                    *m = Some(mode);
+                }
+                el
             }
         };
+        if reverse && !matches!(el, Element::Text { .. }) {
+            self.warn(cmd, "field reverse (^FR) is only imported for text");
+        }
         self.elements.push(el);
     }
 }
@@ -624,8 +1004,12 @@ fn strip_invocations(s: &str) -> String {
 /// element string is written in bracketed form when it parses as GS1.
 /// Import a ZPL label printed at `dpi` dots per inch as a template named `name`.
 ///
-/// Only the first label format (`^XA` … `^XZ`) is read. Label size comes from
-/// `^PW`/`^LL`, defaulting to 4×6 inches.
+/// Files saved by label software often start with setup-only formats
+/// (media, darkness, `^JUS`); the first format that draws something is
+/// imported, with page settings from earlier formats. A stored format
+/// (`^DF`) is imported with its `^FN` fields as placeholders; when the file
+/// then recalls it (`^XF`), the recalled values become the fields'
+/// defaults. Label size comes from `^PW`/`^LL`, defaulting to 4×6 inches.
 pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
     let dpi = f64::from(dpi.max(100));
     let mut st = State {
@@ -649,27 +1033,97 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         elements: Vec::new(),
         fields: Vec::new(),
         warnings: Vec::new(),
+        reverse: false,
+        ratio: 3.0,
+        fonts_mapped: BTreeSet::new(),
+        graphics: HashMap::new(),
+        fn_defaults: HashMap::new(),
     };
-    let mut started = false;
-    for cmd in parse(zpl) {
-        match cmd.name.as_str() {
-            "XA" => started = true,
-            "XZ" if started => break,
+    let (formats, outside) = split_formats(zpl);
+    for cmd in outside.iter().chain(formats.iter().flatten()) {
+        st.collect_download(cmd);
+    }
+    let draws = |f: &[Command]| {
+        f.iter()
+            .any(|c| matches!(c.name.as_str(), "FS" | "XF" | "GB" | "GF" | "XG"))
+    };
+    let mut stored: HashMap<String, usize> = HashMap::new();
+    let mut chosen = None;
+    for (i, f) in formats.iter().enumerate() {
+        if let Some(df) = f.iter().find(|c| c.name == "DF") {
+            stored.insert(object_name(&df.params), i);
+        }
+        if draws(f) {
+            chosen = Some(i);
+            break;
+        }
+    }
+    let chosen = chosen.or(if formats.is_empty() { None } else { Some(0) });
+    let Some(mut idx) = chosen else {
+        return st.into_import(name);
+    };
+    // A stored format recalled later in the file: its values are defaults.
+    if let Some(df) = formats[idx].iter().find(|c| c.name == "DF") {
+        let name = object_name(&df.params);
+        if let Some(recall) = formats[idx + 1..].iter().find(|f| {
+            f.iter()
+                .any(|c| c.name == "XF" && object_name(&c.params) == name)
+        }) {
+            st.fn_defaults = recall_values(recall);
+        }
+    }
+    // A recall of a stored format imports the stored format, with the
+    // recalled values as defaults.
+    if let Some(xf) = formats[idx].iter().find(|c| c.name == "XF") {
+        match stored.get(&object_name(&xf.params)) {
+            Some(&s) => {
+                st.fn_defaults = recall_values(&formats[idx]);
+                idx = s;
+            }
+            None => st.warn(
+                xf,
+                "recalled format is not in this file; import the ^DF download instead",
+            ),
+        }
+    }
+    for f in &formats[..idx] {
+        for cmd in f
+            .iter()
+            .filter(|c| matches!(c.name.as_str(), "PW" | "LL" | "LH" | "CF" | "BY" | "FW"))
+        {
+            st.apply(cmd);
+        }
+    }
+    for cmd in &formats[idx] {
+        if cmd.name != "XF" {
+            st.apply(cmd);
+        }
+    }
+    st.into_import(name)
+}
+
+/// `^FNn^FD…^FS` values of a recall format, by field number.
+fn recall_values(format: &[Command]) -> HashMap<u32, String> {
+    let mut out = HashMap::new();
+    let mut n = None;
+    let mut hex = None;
+    for c in format {
+        match c.name.as_str() {
+            "FN" => n = anoomark_zpl::field_number(&c.params),
+            "FH" => hex = Some(c.params.chars().next().unwrap_or('_')),
+            "FD" | "FV" => {
+                if let Some(n) = n {
+                    out.insert(n, decode_hex(&c.params, hex));
+                }
+            }
+            "FS" => {
+                n = None;
+                hex = None;
+            }
             _ => {}
         }
-        st.apply(&cmd);
     }
-    let template = Template {
-        name: name.to_string(),
-        width_mm: st.mm(st.width),
-        height_mm: st.mm(st.height),
-        fields: st.fields,
-        elements: st.elements,
-    };
-    Import {
-        template,
-        warnings: st.warnings,
-    }
+    out
 }
 
 #[cfg(test)]

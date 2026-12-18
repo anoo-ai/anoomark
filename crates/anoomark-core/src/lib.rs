@@ -36,7 +36,7 @@ mod zpl;
 
 pub use bind::{bind, Data};
 pub use import::{import_zpl, Import};
-pub use model::{Align, Element, FieldDef, Symbology, Template, TextWrap};
+pub use model::{Align, Diagonal, Element, FieldDef, Symbology, Template, TextWrap};
 
 /// Errors raised while validating data or compiling a template.
 #[derive(Debug, thiserror::Error, PartialEq)]

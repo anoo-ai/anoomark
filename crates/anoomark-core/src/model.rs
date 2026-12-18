@@ -68,6 +68,20 @@ pub enum Symbology {
     UpcA,
     /// EAN-8 (small retail packs): 7 digits, or 8 with a verified check digit.
     Ean8,
+    /// Code 39 (ISO/IEC 16388): upper-case letters, digits and `-. $/+%`.
+    /// Used by automotive (AIAG B-10) and many older systems.
+    Code39,
+    /// Interleaved 2 of 5 (ISO/IEC 16390): digits. 14 digits is ITF-14,
+    /// the GS1 carton barcode (GTIN-14).
+    Itf,
+    /// PDF417 (ISO/IEC 15438): any text; used on shipping and ID labels.
+    Pdf417,
+    /// MaxiCode (ISO/IEC 16023): the parcel carrier symbol. Content is the
+    /// ZPL `^BD` field: in modes 2 and 3, class of service (3 digits),
+    /// country (3 digits) and postal code (9 digits in mode 2, 6
+    /// characters in mode 3), then the message.
+    #[serde(rename = "maxicode")]
+    MaxiCode,
 }
 
 /// How a text element wraps: words move to the next line at `width_mm`,
@@ -152,6 +166,10 @@ pub enum Element {
         /// and descriptions. Without it the text is one line.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wrap: Option<TextWrap>,
+        /// Print reversed (ZPL `^FR`): white where it overlaps black, for
+        /// text on a filled box.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reverse: bool,
     },
     /// A rectangle outline (or a line when one side equals the thickness).
     Box {
@@ -166,6 +184,44 @@ pub enum Element {
         /// Border thickness.
         #[serde(default = "default_thickness")]
         thickness_mm: f64,
+        /// Corner rounding, 0 (square) to 8 (most rounded).
+        #[serde(default, skip_serializing_if = "is_zero_u8")]
+        rounding: u8,
+        /// Draw in white instead of black (clears what is under it).
+        #[serde(default, skip_serializing_if = "is_false")]
+        white: bool,
+    },
+    /// An ellipse (a circle when width equals height), outlined or, when
+    /// the thickness reaches the centre, filled.
+    Ellipse {
+        /// Left edge.
+        x_mm: f64,
+        /// Top edge.
+        y_mm: f64,
+        /// Width.
+        width_mm: f64,
+        /// Height.
+        height_mm: f64,
+        /// Line thickness.
+        #[serde(default = "default_thickness")]
+        thickness_mm: f64,
+    },
+    /// A diagonal line across the box (x, y, width, height), for example
+    /// the sides of a hazard diamond.
+    Line {
+        /// Left edge.
+        x_mm: f64,
+        /// Top edge.
+        y_mm: f64,
+        /// Width.
+        width_mm: f64,
+        /// Height.
+        height_mm: f64,
+        /// Horizontal line thickness.
+        #[serde(default = "default_thickness")]
+        thickness_mm: f64,
+        /// `down`: top-left to bottom-right; `up`: bottom-left to top-right.
+        direction: Diagonal,
     },
     /// A 1D or 2D barcode.
     Barcode {
@@ -189,6 +245,28 @@ pub enum Element {
         /// Clockwise rotation in degrees: 0, 90, 180 or 270.
         #[serde(default, skip_serializing_if = "is_zero")]
         rotation: u16,
+        /// Code 39 and Interleaved 2 of 5: add a check character (mod 43,
+        /// or mod 10 for Interleaved 2 of 5).
+        #[serde(default, skip_serializing_if = "is_false")]
+        check_digit: bool,
+        /// PDF417 data columns (1–30); automatic when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        columns: Option<u8>,
+        /// PDF417 error correction level (0–8); when absent, the level
+        /// ISO/IEC 15438 recommends for the data size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        security_level: Option<u8>,
+        /// MaxiCode mode (2, 3, 4 or 6); 2 when absent, as in ZPL.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u8>,
+        /// Code 39 and Interleaved 2 of 5: wide-to-narrow bar ratio, 2.0 to
+        /// 3.0 (3.0 when absent).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratio: Option<f64>,
+        /// PDF417 row height in modules (3 when absent, the ISO/IEC 15438
+        /// minimum).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row_height: Option<u8>,
     },
     /// A logo or other picture, printed in black and white.
     Image {
@@ -205,6 +283,23 @@ pub enum Element {
         #[serde(default = "default_threshold")]
         threshold: u8,
     },
+}
+
+/// Direction of a diagonal [`Element::Line`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Diagonal {
+    /// Top-left to bottom-right (`\`).
+    Down,
+    /// Bottom-left to top-right (`/`).
+    Up,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 fn default_threshold() -> u8 {
@@ -276,6 +371,46 @@ impl Template {
                     ));
                 }
             }
+            match el {
+                Element::Box { rounding, .. } if *rounding > 8 => {
+                    return Err(crate::Error::Template("box rounding must be 0 to 8".into()));
+                }
+                Element::Barcode {
+                    columns,
+                    security_level,
+                    mode,
+                    ratio,
+                    row_height,
+                    ..
+                } => {
+                    if ratio.is_some_and(|r| !(2.0..=3.0).contains(&r)) {
+                        return Err(crate::Error::Template(
+                            "bar ratio must be 2.0 to 3.0".into(),
+                        ));
+                    }
+                    if *row_height == Some(0) {
+                        return Err(crate::Error::Template(
+                            "PDF417 row_height must be at least 1".into(),
+                        ));
+                    }
+                    if columns.is_some_and(|c| !(1..=30).contains(&c)) {
+                        return Err(crate::Error::Template(
+                            "PDF417 columns must be 1 to 30".into(),
+                        ));
+                    }
+                    if security_level.is_some_and(|s| s > 8) {
+                        return Err(crate::Error::Template(
+                            "PDF417 security_level must be 0 to 8".into(),
+                        ));
+                    }
+                    if mode.is_some_and(|m| !matches!(m, 2 | 3 | 4 | 6)) {
+                        return Err(crate::Error::Template(
+                            "MaxiCode mode must be 2, 3, 4 or 6".into(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
             if let Element::Text { rotation, .. } | Element::Barcode { rotation, .. } = el {
                 if !matches!(rotation, 0 | 90 | 180 | 270) {
                     return Err(crate::Error::Template(format!(
@@ -298,7 +433,10 @@ impl Element {
     pub fn content(&self) -> &str {
         match self {
             Element::Text { content, .. } | Element::Barcode { content, .. } => content,
-            Element::Box { .. } | Element::Image { .. } => "",
+            Element::Box { .. }
+            | Element::Ellipse { .. }
+            | Element::Line { .. }
+            | Element::Image { .. } => "",
         }
     }
 }

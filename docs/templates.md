@@ -35,9 +35,11 @@ Positions are millimetres from the top-left corner of the label.
 
 | `type` | Keys |
 |---|---|
-| `text` | `x_mm`, `y_mm`, `height_mm`, `content`, optional `rotation`, optional `wrap` (below) |
-| `box` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, optional `thickness_mm` (default 0.3). A line is a thin box. |
-| `barcode` | `x_mm`, `y_mm`, `symbology`, `content`, optional `height_mm` (1D bar height, default 12), `module_dots` (narrow bar or module size, default 2), `human_readable` (default true), `rotation` |
+| `text` | `x_mm`, `y_mm`, `height_mm`, `content`, optional `rotation`, optional `wrap` (below), optional `reverse` (white where it crosses black, for text on a filled box) |
+| `box` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, optional `thickness_mm` (default 0.3), `rounding` (0 square to 8, default 0), `white` (draw in white, default false). A straight line is a thin box. |
+| `ellipse` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, optional `thickness_mm` (default 0.3). Equal width and height make a circle; a thickness reaching the centre fills it. |
+| `line` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, `direction` (`down`: top-left to bottom-right, `up`: bottom-left to top-right), optional `thickness_mm`. A diagonal, for example the sides of a hazard diamond. |
+| `barcode` | `x_mm`, `y_mm`, `symbology`, `content`, optional `height_mm` (1D bar height, default 12), `module_dots` (narrow bar or module size, default 2), `human_readable` (default true), `rotation`, and the per-symbology options below |
 | `image` | `x_mm`, `y_mm`, `width_mm`, `png_base64` (a PNG, any colour type, at most 4 MiB and 4096 px per side), optional `threshold` (0–255, default 128: darker pixels print black). Height follows the picture's aspect ratio. |
 
 `wrap` makes a text a block of lines, for addresses and descriptions (ZPL `^FB`):
@@ -63,3 +65,18 @@ Words move to the next line at `width_mm`; a newline in the data starts a new li
 | `qr` | ISO/IEC 18004 | Any text; error correction level Q |
 | `data_matrix` | ISO/IEC 16022 (ECC 200) | Any text |
 | `gs1_data_matrix` | GS1 General Specifications | Bracketed GS1 element strings, as for `gs1_128`. Encoded with a leading FNC1 and FNC1 separators after variable-length fields. |
+| `code39` | ISO/IEC 16388 | Upper-case letters, digits and `-. $/+%`. Automotive (AIAG B-10) and older systems. |
+| `itf` | ISO/IEC 16390 | Digits; an odd count gets a leading 0. 14 digits is ITF-14, the GS1 carton code. |
+| `pdf417` | ISO/IEC 15438 | Any text |
+| `maxicode` | ISO/IEC 16023 | The ZPL `^BD` field. Modes 2 and 3 (carrier parcels): class of service (3 digits), country (3 digits) and postal code (9 digits in mode 2, 6 characters in mode 3), then the message. |
+
+Options for the newer symbologies, all optional:
+
+| Key | Applies to | Meaning |
+|---|---|---|
+| `check_digit` | `code39`, `itf` | Add a check character (mod 43, or mod 10 for `itf`). Default false. |
+| `ratio` | `code39`, `itf` | Wide-to-narrow bar ratio, 2.0 to 3.0. Default 3.0. |
+| `columns` | `pdf417` | Data columns, 1 to 30. Default: chosen for a symbol about twice as wide as tall. |
+| `security_level` | `pdf417` | Error correction level 0 to 8. Default: the level ISO/IEC 15438 recommends for the data size. |
+| `row_height` | `pdf417` | Row height in modules. Default 3, the standard's minimum. |
+| `mode` | `maxicode` | 2 (US postal code), 3 (international postal code), 4 (standard) or 6 (reader programming). Default 2. |
