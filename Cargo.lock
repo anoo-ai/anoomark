@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anoomark-core",
  "anoomark-d365",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anoomark-core",
  "anoomark-d365",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anoomark-gs1",
  "anoomark-zpl",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "anoomark-d365"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -94,14 +94,14 @@ dependencies = [
 
 [[package]]
 name = "anoomark-gs1"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "anoomark-zpl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "datamatrix",

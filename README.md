@@ -8,7 +8,7 @@ Design a label once, keep it in Git, and print it the same way on any printer, f
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Commercial license available](https://img.shields.io/badge/commercial%20license-available-green.svg)](COMMERCIAL.md)
 
-> **Status: pre-alpha (v0.1.0).** The core compiler, previewer, edge agent and Dynamics 365 connector run today. APIs and the template format will change before 1.0.
+> **Status: pre-alpha (v0.2.0).** The core compiler, previewer, edge agent and Dynamics 365 connector run today, and a live Dynamics 365 trial has printed through AnooMark (browser, variables and mobile receiving labels) to an emulated printer; see [docs/poc/results.md](docs/poc/results.md). APIs and the template format will change before 1.0.
 >
 > **Not accepting outside pull requests yet.** Issues, printer compatibility reports and feedback are very welcome. We will open up code contributions once our contributor agreement has been finalized.
 
