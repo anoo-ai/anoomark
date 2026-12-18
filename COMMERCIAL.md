@@ -21,6 +21,10 @@ Commercial licenses can include support, priority fixes, and early access to ent
 
 **Contact:** geeta@anoo.ai, with "AnooMark commercial license" in the subject line, and a short description of your use case.
 
+## 3. AnooMark Engineer (paid service)
+
+Separate from the licenses above, ANOO's AI label engineer migrates a plant's whole label library, runs shadow mode against the old system, and handles ongoing label changes, rule packs and validation. See [what is open and what is paid](docs/open-core.md).
+
 ## FAQ
 
 **Does printing labels with AnooMark make my labels or templates AGPL?**

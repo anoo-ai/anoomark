@@ -171,6 +171,8 @@ Copyright (c) 2026 ANOO Intelligence, LLC. AnooMark is dual-licensed (see [NOTIC
 
 **Permissive libraries:** the reusable standards code is being split out under `MIT OR Apache-2.0` so any project can use it. So far: [`anoomark-zpl`](crates/anoomark-zpl) (ZPL parser, linter and SVG preview renderer), [`anoomark-gs1`](crates/anoomark-gs1) (GS1 element strings and Digital Link URIs) and [`anoomark-check`](crates/anoomark-check) (preflight label check).
 
+**What is open and what is paid:** the whole engine, agent, connector, check and AI tool interface are open source and stay that way; ANOO sells the AI label engineer (bulk migrations, shadow mode, ongoing label work) and commercial licenses. See [docs/open-core.md](docs/open-core.md).
+
 Once we accept outside contributions, they will be accepted under our [Contributor License Agreement](CLA.md), which is what makes the commercial option possible. The CLA includes a commitment that every contribution stays available under an open-source license.
 
 ## Contributing
