@@ -34,3 +34,49 @@ Setup: AnooMark `main` (66f33ae) release build on the same PC, `anoomark emulate
 Findings fixed afterwards: the CLI now speaks HTTPS (rustls with the ring provider and Mozilla roots), `start-poc.ps1` passes the empty config and an environment-variable token on the named-tunnel path and gained `-PublicUrl` and `-Detach`, and the agent serves a status page at `/` so the public link does not show a bare 404. A Windows PC caches failed DNS lookups, so a hostname created minutes earlier may need `Clear-DnsClientCache`.
 
 Next: rerun `smoke-test.sh` unchanged through `https://poc.anoo.ai`, then the real printer.
+
+## 2026-12-18: live D365 trial, emulated printer
+
+Setup: a free Dynamics 365 Supply Chain Management trial environment (Power Platform "Trial (subscription-based)", version 10.0.2790.135, Contoso demo data, legal entity USMF). AnooMark agent v0.1.0 and `anoomark emulate` on the same Windows PC as before, reached through the named tunnel `https://poc.anoo.ai`.
+
+D365 configuration, all through the standard UI:
+
+- External service definition `ANOOMARK`, operation `PrintZPL`: `POST /v1/connectors/d365/print`, raw body `{ "printer": "$label.printer$", "zpl_base64": "$label.body:base64$" }`, header `Authorization: Bearer $auth.secret$`, set as the print operation of the label print service.
+- External service instance `ANOOMARK-POC`: base URL `https://poc.anoo.ai`, request logging on for successes and errors.
+- Label printer `DOCK-01`, connection type External label service, instance `ANOOMARK-POC`.
+- Trigger: Warehouse management parameters > Reports > Custom labels set to "On all forms", then Inventory locations > Options > Print Locations with Microsoft's demo layout "Custom Label" (data source `CustomLocations`) and printer `DOCK-01`. This prints from the browser, so no Warehouse Management mobile app is needed for the first test. Document routing for purchase-order receiving (warehouse 24, demo layout "License plate") is also set up for a later mobile receiving test.
+
+| Test | Result |
+|---|---|
+| T3 auth through D365 | pass: the first print reached the agent and got **401 Unauthorized** because the secret had not been saved in D365 (the request log showed `Authorization: Bearer` with nothing after it) |
+| T9 live D365 ZPL | **pass**: after the secret was saved, D365's request log shows **HTTP 200** at 08:53:38 UTC. The agent accepted job `00f3751f-…` at 08:53:36.895 UTC and the emulator printed it on `DOCK-01` 33 ms later. |
+| T10 variables layout | not run yet (needs a `PrintVariables` operation) |
+
+What D365 actually sent, decoded from `zpl_base64`:
+
+```
+CT~~CD,~CC^~CT~
+^XA~TA000~JSN^LT0^MNM,0^MTT^PON^PMN^LH0,0^JMA^PR8,8~SD15^JUS^LRN^CI27^PA0,1,1,0^XZ
+^XA
+^MMT
+^PW831
+^LL609
+^LS0
+^FT40,59^A0N,28,28^FH\^CI28^FDLocation^FS^CI27
+^FT19,148^A0N,42,43^FH\^CI28^FDLocationID: ^FS^CI27
+^FT230,148^A0N,42,43^FH\^CI28^FD11 ^FS^CI27
+^BY3,3,180^FT116,525^BCN,,Y,N
+^FH\^FD^FS
+^PQ1,0,1,Y^XZ
+```
+
+The emulator saved it as two documents: D365's printer setup header (draws nothing) and the label itself, which reads "Location" and "LocationID: 11".
+
+Findings:
+
+- The Code 128 barcode in Microsoft's demo "Custom Label" layout has an empty data field (`^FD^FS`), and the location ID arrives with a trailing space. Both come from the demo layout, not from AnooMark. Our own example layouts fill the barcode.
+- D365 never shows a saved authentication secret back, so the only way to check it is a print: a 401 in the request log means the secret is missing or wrong.
+- The session timeout in D365 can silently drop an unsaved secret. Paste it and save straight away.
+- A split header plus label is normal for D365 ZPL; printers and the emulator handle it as two jobs in one request.
+
+Next: a `PrintVariables` operation for T10, mobile receiving with the license plate layout, then the same run on a real Zebra printer when one is available.
