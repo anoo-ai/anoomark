@@ -44,6 +44,8 @@ Clear space (quiet zone) each side, in modules, from the symbology standards: Co
 
 The check renders the label with the AnooMark previewer, so it runs anywhere AnooMark does, with no printer and no network. It is deterministic: the same label always gives the same report.
 
+The agent runs it too: the [label review page](template-approvals.md#the-label-check) shows the report under each version, and approving a draft with errors needs an explicit override and a note. AI assistants get it as the `check_label` tool of the [MCP server](mcp.md).
+
 On every pull request, CI runs it on the 10 [real-world labels](../examples/real-world), the 10 [example labels](../examples/labels) and 19 real carrier labels: all pass except one carrier test label with a "TEST LABEL" graphic printed across a barcode, which the check correctly reports as unreadable.
 
 ## Limits

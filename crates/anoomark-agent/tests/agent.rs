@@ -1477,3 +1477,101 @@ async fn a_restarted_primary_does_not_reprint_what_its_standby_printed() {
         .any(|r| r.entry.event == "job_handed_over" && r.entry.job.unwrap().to_string() == a));
     assert!(!dir.path().join("spool").join(format!("{a}.json")).exists());
 }
+
+#[tokio::test]
+async fn approval_runs_the_label_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path(), "127.0.0.1:1".into());
+    cfg.users = vec![
+        user("priya", &["edit"], "t-priya"),
+        user("sam", &["approve"], "t-sam"),
+        user("qa", &["audit"], "t-qa"),
+    ];
+    let app = api::router(build(&cfg, None).unwrap());
+    // The barcode starts 35 mm into a 50 mm label and runs off the edge.
+    let bad = r#"{"name":"bin","width_mm":50,"height_mm":25,"fields":[{"name":"sku","required":true}],"elements":[{"type":"barcode","x_mm":35,"y_mm":3,"symbology":"code128","height_mm":10,"module_dots":2,"content":"{{sku}}"}]}"#;
+    let good = bad.replace(r#""x_mm":35"#, r#""x_mm":5"#);
+    for t in [bad, good.as_str()] {
+        let (s, _) = call_as(&app, "t-priya", "POST", "/v1/templates/bin/versions", t).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+
+    // The review page sees the same report before anyone approves.
+    let (s, p) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/preview",
+        r#"{"template":"bin","version":1,"data":{"sku":"BIN-0001"}}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert!(p["check"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "off_label" && f["severity"] == "error"));
+
+    // Errors block the approval and come back with the report.
+    let (s, e) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/1/approve",
+        r#"{"data":{"sku":"BIN-0001"}}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("label check"), "{e}");
+    assert!(!e["check"]["findings"].as_array().unwrap().is_empty());
+    // Overriding needs a reason.
+    let (s, e) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/1/approve",
+        r#"{"override_check":true}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+    let (s, a) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/1/approve",
+        r#"{"override_check":true,"note":"wide stock on line 2"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    assert_eq!(a["meta"]["review_note"], "wide stock on line 2");
+
+    // A clean draft passes; with no data the check uses sample values.
+    let (s, a) = call_as(
+        &app,
+        "t-sam",
+        "POST",
+        "/v1/templates/bin/versions/2/approve",
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    assert_eq!(a["check"]["findings"].as_array().unwrap().len(), 0, "{a}");
+    assert_eq!(a["check"]["symbols_read"], 1);
+
+    // The audit log records what the check said.
+    let (_, log) = call_as(&app, "t-qa", "GET", "/v1/audit?limit=100", "").await;
+    let details: Vec<&str> = log["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["event"] == "template_approved")
+        .map(|r| r["detail"].as_str().unwrap())
+        .collect();
+    assert_eq!(details.len(), 2);
+    assert!(
+        details[0].starts_with("wide stock on line 2 [check found")
+            && details[0].contains("off_label"),
+        "{details:?}"
+    );
+    assert_eq!(details[1], "check passed at 203 dpi");
+}

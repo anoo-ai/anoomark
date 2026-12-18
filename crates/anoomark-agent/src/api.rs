@@ -27,11 +27,22 @@
 //! | GET | `/v1/templates/{name}` | a template's versions |
 //! | GET | `/v1/templates/{name}/versions/{v}` | one version's JSON and approval record |
 //! | POST | `/v1/templates/{name}/versions` | new draft, body is the template JSON, `?note=` (role `edit`) |
-//! | POST | `/v1/templates/{name}/versions/{v}/approve` | approve a draft, `{"note": ...}` (role `approve`, not its author) |
+//! | POST | `/v1/templates/{name}/versions/{v}/approve` | approve a draft, `{"note", "data", "dpi", "override_check"}` (role `approve`, not its author); runs the [label check](crate::api#label-check-on-approval) first |
 //! | POST | `/v1/templates/{name}/versions/{v}/reject` | reject a draft (role `approve`, or its author) |
 //!
 //! Every `/v1` route requires `Authorization: Bearer <token>` once users or
 //! a shared secret are configured. See [`crate::users`] for roles.
+//!
+//! # Label check on approval
+//!
+//! Approving a draft first renders it with sample data (the body's `data`,
+//! else each field's default, else a placeholder) and runs the preflight
+//! check from `anoomark-check`: barcodes read back, quiet zones, edges, bar
+//! widths, GS1 data. If the check finds errors the approval is refused with
+//! 409 and the report, unless the body sets `"override_check": true` and a
+//! note says why. The result goes into the audit record either way. If the
+//! sample data does not fit the template, the check is skipped and the
+//! audit record says so; `/v1/preview` shows the same report.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -632,9 +643,10 @@ async fn preview(
             .iter()
             .map(|w| format!("^{}: {}", w.command.trim_start_matches('^'), w.message))
             .collect();
+        let check = anoomark_check::check(&label);
         Ok::<_, ApiError>(json!({
             "svg": label.to_svg(), "zpl": zpl, "warnings": warnings,
-            "width_mm": width_mm, "height_mm": height_mm,
+            "width_mm": width_mm, "height_mm": height_mm, "check": check,
         }))
     })
     .await
@@ -882,6 +894,98 @@ struct DraftQuery {
 struct ReviewBody {
     #[serde(default)]
     note: Option<String>,
+    /// Sample data for the label check (approve only).
+    #[serde(default)]
+    data: Option<BTreeMap<String, String>>,
+    /// Resolution for the label check (approve only), default 203.
+    #[serde(default)]
+    dpi: Option<u32>,
+    /// Approve although the label check found errors; needs a note.
+    #[serde(default)]
+    override_check: bool,
+}
+
+/// What the label check said about a draft at approval.
+enum ApprovalCheck {
+    Ran(anoomark_check::Report),
+    /// The sample data did not fit the template, so nothing was rendered.
+    Skipped(String),
+}
+
+impl ApprovalCheck {
+    fn summary(&self) -> String {
+        match self {
+            ApprovalCheck::Skipped(why) => format!("check skipped: {why}"),
+            ApprovalCheck::Ran(r) => {
+                let codes = |sev| {
+                    let mut c: Vec<&str> = r
+                        .findings
+                        .iter()
+                        .filter(|f| f.severity == sev)
+                        .map(|f| f.code)
+                        .collect();
+                    c.dedup();
+                    c.join(", ")
+                };
+                let mut s = if r.passed() {
+                    format!("check passed at {} dpi", r.dpi)
+                } else {
+                    format!(
+                        "check found {} error(s) at {} dpi ({})",
+                        r.errors(),
+                        r.dpi,
+                        codes(anoomark_check::Severity::Error)
+                    )
+                };
+                if r.warnings() > 0 {
+                    s.push_str(&format!(
+                        ", {} warning(s) ({})",
+                        r.warnings(),
+                        codes(anoomark_check::Severity::Warning)
+                    ));
+                }
+                s
+            }
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        match self {
+            ApprovalCheck::Ran(r) => json!(r),
+            ApprovalCheck::Skipped(why) => json!({ "skipped": why }),
+        }
+    }
+}
+
+/// A value for a field the reviewer gave no data for, the same one the
+/// review page starts with.
+fn sample_value(f: &anoomark_core::FieldDef) -> String {
+    if let Some(d) = f.default.as_deref().filter(|d| !d.is_empty()) {
+        return d.to_string();
+    }
+    let base = if f.numeric { "0123456789" } else { "SAMPLE" };
+    match f.max_length {
+        Some(n) if n > 0 => base.chars().take(n).collect(),
+        _ => base.to_string(),
+    }
+}
+
+/// Render a stored version with sample data and run the preflight check.
+fn check_version(text: &str, data: Option<BTreeMap<String, String>>, dpi: u32) -> ApprovalCheck {
+    let template = match Template::from_json(text) {
+        Ok(t) => t,
+        Err(e) => return ApprovalCheck::Skipped(e.to_string()),
+    };
+    let mut values = data.unwrap_or_default();
+    for f in &template.fields {
+        if !values.contains_key(&f.name) {
+            values.insert(f.name.clone(), sample_value(f));
+        }
+    }
+    match template.compile_zpl(&values, dpi) {
+        Ok(zpl) => ApprovalCheck::Ran(anoomark_check::check_zpl(&zpl, dpi)),
+        Err(e) => ApprovalCheck::Skipped(format!("the sample data does not fit the template: {e}")),
+    }
 }
 
 fn short_note(note: Option<String>) -> Result<Option<String>, ApiError> {
@@ -963,15 +1067,65 @@ async fn review(
     version: u32,
     body: Bytes,
     approve: bool,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let b: ReviewBody = if body.is_empty() {
         ReviewBody::default()
     } else {
         serde_json::from_slice(&body).map_err(bad)?
     };
     let note = short_note(b.note)?;
+    let mut check = None;
     if approve {
         need(&user, Role::Approve)?;
+        let dpi = b.dpi.unwrap_or(203);
+        if !matches!(dpi, 152 | 203 | 300 | 600) {
+            return Err(bad("dpi must be 152, 203, 300 or 600"));
+        }
+        let (meta, text) = st.store.get(&name, version).ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("no version {version} of `{name}`"),
+            )
+        })?;
+        if meta.author == user.name {
+            return Err(StoreError::SelfApproval.into());
+        }
+        // Only drafts are checked; the store refuses anything else below.
+        if meta.state == crate::store::VersionState::Draft {
+            let data = b.data;
+            let c = tokio::task::spawn_blocking(move || check_version(&text, data, dpi))
+                .await
+                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            if let ApprovalCheck::Ran(r) = &c {
+                if !r.passed() {
+                    if !b.override_check {
+                        let first: Vec<&str> = r
+                            .findings
+                            .iter()
+                            .filter(|f| f.severity == anoomark_check::Severity::Error)
+                            .map(|f| f.message.as_str())
+                            .take(3)
+                            .collect();
+                        let msg = format!(
+                        "the label check found {} error(s) on version {version}: {}. Fix the template, or approve anyway with \"override_check\": true and a note saying why",
+                        r.errors(),
+                        first.join("; ")
+                    );
+                        return Ok((
+                            StatusCode::CONFLICT,
+                            Json(json!({ "error": msg, "check": c.json() })),
+                        )
+                            .into_response());
+                    }
+                    if note.is_none() {
+                        return Err(bad(
+                            "approving despite label check errors needs a note saying why",
+                        ));
+                    }
+                }
+            }
+            check = Some(c);
+        }
     } else if !user.can(Role::Approve) {
         // Authors may withdraw their own drafts.
         let author = st.store.get(&name, version).map(|(m, _)| m.author);
@@ -998,10 +1152,17 @@ async fn review(
     } else {
         "template_rejected"
     };
-    st.audit_template(event, &user, &name, &meta, note)?;
-    Ok(Json(
-        json!({ "name": name, "meta": meta, "superseded_version": superseded }),
-    ))
+    let detail = match (&check, note) {
+        (Some(c), Some(n)) => Some(format!("{n} [{}]", c.summary())),
+        (Some(c), None) => Some(c.summary()),
+        (None, n) => n,
+    };
+    st.audit_template(event, &user, &name, &meta, detail)?;
+    let mut out = json!({ "name": name, "meta": meta, "superseded_version": superseded });
+    if let Some(c) = &check {
+        out["check"] = c.json();
+    }
+    Ok(Json(out).into_response())
 }
 
 async fn approve_version(
@@ -1009,7 +1170,7 @@ async fn approve_version(
     Extension(user): Extension<User>,
     Path((name, version)): Path<(String, u32)>,
     body: Bytes,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Response, ApiError> {
     review(st, user, name, version, body, true).await
 }
 
@@ -1018,6 +1179,6 @@ async fn reject_version(
     Extension(user): Extension<User>,
     Path((name, version)): Path<(String, u32)>,
     body: Bytes,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Response, ApiError> {
     review(st, user, name, version, body, false).await
 }

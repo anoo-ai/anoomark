@@ -94,7 +94,7 @@ you can change, at 203, 300 or 600 dpi. Approvers see Approve and Reject
 buttons under a draft; authors can withdraw their own.
 
 The page keeps the token only for the browser tab (session storage) and
-loads no outside scripts or fonts. It is a preview, not an editor: edit the
+loads no outside scripts or fonts. Under each preview is the [label check](#the-label-check). It is a preview, not an editor: edit the
 JSON (or import existing ZPL with `anoomark import`) and submit it as a new
 version.
 
@@ -102,6 +102,43 @@ The same rendering is available as `POST /v1/preview` with
 `{"template": "bin", "version": 2, "data": {...}, "dpi": 203}` (omit
 `version` for the version that prints today); it returns the SVG, the ZPL
 and any warnings.
+
+## The label check
+
+Before an approval goes through, the agent renders the draft and runs the
+[preflight check](check.md): every barcode is read back from the printed
+dots with an independent decoder, and quiet zones, the label edges, bar
+widths and GS1 data are checked. The review page shows the same report
+under each version, so the approver sees it before deciding.
+
+The check uses the sample data from the page (the approve request sends
+it as `data` and `dpi`); without data, each field's default, or a
+placeholder such as `SAMPLE`.
+
+- **No errors**: the approval goes through. Warnings are shown but do not
+  block.
+- **Errors** (a barcode that does not scan, scans as the wrong data, runs
+  off the label, or carries invalid GS1 data): the approval is refused
+  with 409 and the report. To approve anyway, for example because the
+  line uses wider stock than the template says, tick "Approve anyway" and
+  write why in the note (`"override_check": true` with a `note` in the
+  API).
+- **Sample data that does not fit the template** (a required field with
+  no default, a value that is too long): the check is skipped, and the
+  approval goes through.
+
+```sh
+curl -X POST -H "Authorization: Bearer $SAM" \
+  -d '{"data":{"loc":"A-01"},"dpi":203}' \
+  http://127.0.0.1:8080/v1/templates/bin/versions/2/approve
+```
+
+The audit record of every approval says what the check found, for
+example `check passed at 203 dpi` or
+`wide stock on line 2 [check found 1 error(s) at 203 dpi (off_label)]`.
+
+The check covers how the label is drawn, not whether its content is right
+for the product: that is still the approver's job.
 
 ## Fixed templates from `templates_dir`
 
