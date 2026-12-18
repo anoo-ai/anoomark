@@ -14,6 +14,8 @@
 use std::io::{BufRead, Read, Write};
 
 use anoomark_core::{Data, Template};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use serde_json::{json, Map, Value};
 
 /// Newest first. The first is the stateless (modern) revision.
@@ -30,8 +32,50 @@ other software prints (ZPL) into an AnooMark template; compile_template fills it
 and produces ZPL for a 203, 300 or 600 dpi printer; check_label is the preflight check \
 (every barcode read back and compared with its data, quiet zones, label edges, bar widths, \
 GS1 data) and must pass (no errors) before a label is offered for approval; preview_label \
-returns an SVG preview. Fix what check_label reports, then check again. These tools never \
-print or store anything.";
+returns a PNG image of the label to compare with the original. Fix what check_label reports, \
+then check again. The label_engineer prompt has the full playbook for turning a photo, PDF \
+or ZPL into a checked template. These tools never print or store anything.";
+
+/// The AI label engineer playbook, offered as the `label_engineer` prompt.
+const PLAYBOOK: &str = include_str!("label_engineer.md");
+
+fn prompts() -> Value {
+    json!([{
+        "name": "label_engineer",
+        "title": "AI label engineer",
+        "description": "Turn a photo, PDF or ZPL of an existing label into an AnooMark template that passes the preflight check, ready for a person to approve.",
+        "arguments": [{
+            "name": "source",
+            "description": "What to work on, e.g. 'the attached photo of our pallet label, 203 dpi'.",
+            "required": false
+        }]
+    }])
+}
+
+fn get_prompt(params: &Value) -> Result<Value, String> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if name != "label_engineer" {
+        return Err(format!("unknown prompt: {name}"));
+    }
+    let mut text = PLAYBOOK.to_string();
+    if let Some(src) = params
+        .get("arguments")
+        .and_then(|a| a.get("source"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        text.push_str("\n## Your task\n\n");
+        text.push_str(src);
+        text.push('\n');
+    }
+    Ok(json!({
+        "description": "AI label engineer playbook",
+        "messages": [{"role": "user", "content": {"type": "text", "text": text}}]
+    }))
+}
 
 fn server_info() -> Value {
     json!({"name": "anoomark", "title": "AnooMark", "version": env!("CARGO_PKG_VERSION")})
@@ -150,7 +194,7 @@ pub fn handle(line: &str) -> Option<String> {
             id,
             json!({
                 "supportedVersions": MODERN.iter().chain(LEGACY).collect::<Vec<_>>(),
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "prompts": {}},
                 "instructions": INSTRUCTIONS,
                 "ttlMs": 3_600_000,
                 "cacheScope": "public",
@@ -170,7 +214,7 @@ pub fn handle(line: &str) -> Option<String> {
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {"tools": {}, "prompts": {}},
                     "serverInfo": server_info(),
                     "instructions": INSTRUCTIONS,
                 }),
@@ -181,6 +225,14 @@ pub fn handle(line: &str) -> Option<String> {
             id,
             json!({"tools": tools(), "ttlMs": 3_600_000, "cacheScope": "public"}),
         ),
+        "prompts/list" => ok(
+            id,
+            json!({"prompts": prompts(), "ttlMs": 3_600_000, "cacheScope": "public"}),
+        ),
+        "prompts/get" => match get_prompt(&params) {
+            Ok(r) => ok(id, r),
+            Err(e) => error(id, -32602, &e, None),
+        },
         "tools/call" => {
             let name = params
                 .get("name")
@@ -246,10 +298,11 @@ fn tools() -> Value {
         {
             "name": "preview_label",
             "title": "Preview a label",
-            "description": "Render ZPL to a true-to-scale SVG preview (1 unit = 1 printer dot), with the label size, every barcode found and any commands the previewer cannot draw.",
+            "description": "Render ZPL as the printer would and return a PNG image of the label (one pixel per printer dot, at most about 4 megapixels), so you can look at it and compare it with a photo of the real label. Also returns the label size, every barcode found and any commands the previewer cannot draw. Text uses a similar installed font, not the printer's own, so widths are close but not exact; check_label is the authority on whether barcodes scan.",
             "inputSchema": {"type": "object", "properties": {
                 "zpl": zpl, "dpi": dpi,
-                "include_svg": {"type": "boolean", "default": true}
+                "include_png": {"type": "boolean", "default": true, "description": "Return the PNG image."},
+                "include_svg": {"type": "boolean", "default": false, "description": "Also return the SVG source (1 unit = 1 printer dot)."}
             }, "required": ["zpl"]},
             "annotations": ro,
         },
@@ -269,11 +322,14 @@ fn call(name: &str, args: &Value) -> Option<Value> {
         _ => return None,
     };
     Some(match r {
-        Ok((text, structured)) => json!({
-            "content": [{"type": "text", "text": text}],
-            "structuredContent": structured,
-            "isError": false,
-        }),
+        Ok((text, mut structured)) => {
+            let mut content = vec![json!({"type": "text", "text": text})];
+            // An image travels as content, not in the structured result.
+            if let Some(png) = structured.as_object_mut().and_then(|o| o.remove("png")) {
+                content.push(json!({"type": "image", "data": png, "mimeType": "image/png"}));
+            }
+            json!({"content": content, "structuredContent": structured, "isError": false})
+        }
         Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
     })
 }
@@ -429,10 +485,8 @@ fn import_zpl(args: &Value) -> ToolResult {
 fn preview_label(args: &Value) -> ToolResult {
     let zpl = required(args, "zpl")?;
     let dpi = dpi(args)?;
-    let include_svg = args
-        .get("include_svg")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let flag = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
+    let (include_png, include_svg) = (flag("include_png", true), flag("include_svg", false));
     let label = anoomark_zpl::render(zpl, dpi);
     let mm = |d: f64| (d * 25.4 / f64::from(dpi) * 10.0).round() / 10.0;
     let warnings: Vec<Value> = label
@@ -461,8 +515,15 @@ fn preview_label(args: &Value) -> ToolResult {
         label.symbols.len(),
         label.warnings.len()
     );
+    let svg = label.to_svg();
+    if include_png {
+        let png = crate::png::svg_to_png(&svg, (label.width, label.height), 1.0)?;
+        v.insert("png".into(), json!(STANDARD.encode(png)));
+        if !crate::png::have_fonts() {
+            text.push_str("\nNo fonts are installed here, so the image has no text.");
+        }
+    }
     if include_svg {
-        let svg = label.to_svg();
         text.push('\n');
         text.push_str(&svg);
         v.insert("svg".into(), json!(svg));
@@ -628,14 +689,36 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("should be 8"));
-        let r = tool("preview_label", json!({"zpl": GOOD, "include_svg": false}));
+        let r = tool("preview_label", json!({"zpl": GOOD, "include_png": false}));
         assert_eq!(r["structuredContent"]["size_mm"], json!([76.2, 50.8]));
         assert_eq!(
             r["structuredContent"]["symbols"][0]["symbology"],
             "Code 128"
         );
         assert!(r["structuredContent"].get("svg").is_none());
+        assert_eq!(r["content"].as_array().unwrap().len(), 1);
         let r = tool("preview_label", json!({"zpl": GOOD}));
+        assert_eq!(r["content"][1]["type"], "image");
+        assert_eq!(r["content"][1]["mimeType"], "image/png");
+        let png = STANDARD
+            .decode(r["content"][1]["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+        assert!(r["structuredContent"].get("png").is_none());
+        assert!(r["structuredContent"].get("svg").is_none());
+        let r = rpc("prompts/list", json!({"_meta": modern()}));
+        assert_eq!(r["result"]["prompts"][0]["name"], "label_engineer");
+        let r = rpc(
+            "prompts/get",
+            json!({"name": "label_engineer", "arguments": {"source": "pallet.jpg"}, "_meta": modern()}),
+        );
+        let text = r["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.starts_with("# AI label engineer playbook") && text.ends_with("pallet.jpg\n"));
+        let r = rpc("prompts/get", json!({"name": "nope", "_meta": modern()}));
+        assert_eq!(r["error"]["code"], -32602);
+        let r = tool("preview_label", json!({"zpl": GOOD, "include_svg": true}));
         assert!(r["structuredContent"]["svg"]
             .as_str()
             .unwrap()

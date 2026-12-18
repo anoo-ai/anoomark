@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod mcp;
+mod png;
 
 use anoomark_core::{Data, Template};
 use anyhow::{bail, Context, Result};
@@ -48,7 +49,7 @@ enum Cmd {
         /// Printer resolution in dots per inch.
         #[arg(long, default_value_t = 203)]
         dpi: u32,
-        /// Output SVG file.
+        /// Output file: SVG, or PNG when it ends in `.png` (one pixel per dot).
         #[arg(short, long, default_value = "label.svg")]
         out: PathBuf,
     },
@@ -320,8 +321,17 @@ fn main() -> Result<()> {
             for w in &label.warnings {
                 eprintln!("warning: {} at byte {}: {}", w.command, w.offset, w.message);
             }
-            std::fs::write(&out, label.to_svg())
-                .with_context(|| format!("writing {}", out.display()))?;
+            let svg = label.to_svg();
+            let bytes = if out
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+            {
+                png::svg_to_png(&svg, (label.width, label.height), 1.0)
+                    .map_err(anyhow::Error::msg)?
+            } else {
+                svg.into_bytes()
+            };
+            std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
             eprintln!("wrote {} ({} shapes)", out.display(), label.shapes.len());
         }
         Cmd::Import {
