@@ -50,7 +50,7 @@ D365 configuration, all through the standard UI:
 |---|---|
 | T3 auth through D365 | pass: the first print reached the agent and got **401 Unauthorized** because the secret had not been saved in D365 (the request log showed `Authorization: Bearer` with nothing after it) |
 | T9 live D365 ZPL | **pass**: after the secret was saved, D365's request log shows **HTTP 200** at 08:53:38 UTC. The agent accepted job `00f3751f-…` at 08:53:36.895 UTC and the emulator printed it on `DOCK-01` 33 ms later. |
-| T10 variables layout | not run yet (needs a `PrintVariables` operation) |
+| T10 variables layout | pass later the same day, see below |
 
 What D365 actually sent, decoded from `zpl_base64`:
 
@@ -80,3 +80,23 @@ Findings:
 - A split header plus label is normal for D365 ZPL; printers and the emulator handle it as two jobs in one request.
 
 Next: a `PrintVariables` operation for T10, mobile receiving with the license plate layout, then the same run on a real Zebra printer when one is available.
+
+### Later the same day: our own ZPL layout and a variables layout (T10)
+
+Two more layouts were printed from the same Inventory locations page, location 11 in warehouse 11:
+
+| Test | Result |
+|---|---|
+| ZPL layout `AM-LOC-ZPL` (our own ZPL in D365, Code 128 and QR from location fields) | **pass**: request log HTTP 200 at 09:08:55 UTC; agent accepted and printed in 14 ms. The barcode now carries `11-11` and the QR `11/11`, so D365 filled every field. |
+| T10 variables layout `AM-LOC-VARS` (template `product-serial-4x2` kept in AnooMark) | **pass**: operation `PrintVariables`, request log HTTP 200 at 09:14:08 UTC; agent accepted job `b91125dd-…` and printed in 30 ms. The agent compiled its own template: "Location 11", Code 128 `11-11` and a GS1 Digital Link QR. |
+
+The variables layout uses D365's system variables (`LabelFile` = `product-serial-4x2`, `Quantity` = 1) and four data variables (`product`, `sku`, `gtin`, `serial`). The GTIN is a fixed sample value and the location stands in for a product, because the trial's location data source has no item fields; this proves the path, not a real product label.
+
+Findings:
+
+- D365 needs a **Variable label layout template** on the service definition to build the body for a variables layout. With it empty, D365 said "1 label(s) sent to printer" but never called the service (no request log row, nothing at the agent). The working template is now in [`examples/d365/variable-label-layout-template.txt`](../../examples/d365/variable-label-layout-template.txt) and the connector guide.
+- D365's `{{Row ...}}` loop leaves a trailing comma, so the template ends with a fixed `"source": "d365"` entry to keep the JSON valid.
+- The agent does not log requests it rejects (401, 400, 404), so on the PC side a rejected request leaves no trace; only D365's request log shows it. Logging rejections at the agent is a follow-up.
+- The environment's web client sometimes hung on the loading screen for a minute or more after a save; it recovered on its own.
+
+Next: mobile receiving with the license plate layout (needs the free Warehouse Management app and a warehouse worker), then a real Zebra printer when one is available.
