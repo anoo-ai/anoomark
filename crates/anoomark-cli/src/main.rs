@@ -8,6 +8,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod mcp;
+
 use anoomark_core::{Data, Template};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -93,6 +95,10 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run a Model Context Protocol (MCP) server on stdio, so AI assistants
+    /// and agents can preview, check, import and compile labels. Read-only:
+    /// it never prints, stores or fetches anything.
+    Mcp,
     /// Run a printer emulator: accept ZPL on a raw TCP port and save each
     /// label as .zpl and a .svg preview. No hardware needed for demos and tests.
     Emulate {
@@ -382,6 +388,7 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        Cmd::Mcp => mcp::serve()?,
         Cmd::Lint { zpl } => {
             let label = anoomark_zpl::render(&read_input(&zpl)?, 203);
             for w in &label.warnings {

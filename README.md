@@ -59,6 +59,10 @@ anoomark preview label.zpl -o label.svg
 # bar widths and GS1 data; exit status 1 on errors (--json for programs)
 anoomark check label.zpl
 
+# Let an AI assistant import, compile, preview and check labels (MCP server,
+# read-only): claude mcp add anoomark -- anoomark mcp
+anoomark mcp
+
 # Lint ZPL: list commands the previewer does not support or approximates
 anoomark lint label.zpl
 
