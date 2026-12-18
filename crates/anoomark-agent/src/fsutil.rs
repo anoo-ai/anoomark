@@ -6,13 +6,20 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Numbers temporary files so that two writers of the same target never
+/// share one: with a shared name, one writer's rename can take the other's
+/// file away and fail with "not found".
+static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
 
 /// Write `bytes` to `target` so that after a crash or power cut the file
 /// holds either the old or the new content: write a temporary file, flush
 /// it to disk, rename it over the target, then flush the directory entry.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut os = target.as_os_str().to_os_string();
-    os.push(".tmp");
+    let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    os.push(format!(".{}.{n}.tmp", std::process::id()));
     let tmp = PathBuf::from(os);
     let written = (|| -> io::Result<()> {
         let mut file = File::create(&tmp)?;
