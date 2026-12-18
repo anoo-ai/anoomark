@@ -235,6 +235,27 @@ fn fixed_font(f: char) -> Option<(f64, f64)> {
     })
 }
 
+/// Size of a built-in font other than the scalable font 0, as the printer
+/// draws it for a requested height and width (`^A<f>,h,w`): cell height
+/// and character advance, in dots. Bitmap fonts A–H scale by whole
+/// multiples of their base size; P–V default to their fixed size. `None`
+/// for font 0 and downloaded fonts.
+pub fn builtin_font_size(font: char, h: Option<f64>, w: Option<f64>) -> Option<(f64, f64)> {
+    let font = font.to_ascii_uppercase();
+    if let Some((bh, bw, gap)) = bitmap_font(font) {
+        let mh = h.map_or(1.0, |h| (h / bh).round().clamp(1.0, 10.0));
+        let mw = w.map_or(mh, |w| (w / bw).round().clamp(1.0, 10.0));
+        return Some((bh * mh, (bw + gap) * mw));
+    }
+    fixed_font(font).map(|(fh, fw)| (h.unwrap_or(fh), w.unwrap_or(fw)))
+}
+
+/// Split ZPL into label formats (`^XA` … `^XZ`). Commands outside any
+/// format (downloads such as `~DG`, printer setup) are returned second.
+pub fn split_formats(zpl: &str) -> (Vec<Vec<Command>>, Vec<Command>) {
+    formats(parse(zpl))
+}
+
 /// Split a command stream into formats (`^XA` … `^XZ`). Commands outside
 /// any format (downloads such as `~DG`, printer setup) go to `outside`.
 fn formats(cmds: Vec<Command>) -> (Vec<Vec<Command>>, Vec<Command>) {
@@ -259,7 +280,7 @@ fn formats(cmds: Vec<Command>) -> (Vec<Vec<Command>>, Vec<Command>) {
 }
 
 /// Normalise a stored object name: `R:LOGO.GRF` and `LOGO` are the same.
-fn object_name(raw: &str) -> String {
+pub fn object_name(raw: &str) -> String {
     let raw = raw.trim();
     let name = raw.split_once(':').map_or(raw, |(_, n)| n);
     let name = name.split_once('.').map_or(name, |(n, _)| n);
@@ -267,7 +288,7 @@ fn object_name(raw: &str) -> String {
 }
 
 /// Leading field number of `^FN` params (`1"Prompt"` → 1).
-fn field_number(params: &str) -> Option<u32> {
+pub fn field_number(params: &str) -> Option<u32> {
     let d: String = params
         .trim()
         .chars()
@@ -1152,7 +1173,9 @@ impl State {
                 },
                 Some(text),
             ) => {
-                let row_h = row_h.map_or(3.0 * self.module, |h| h * self.module);
+                // ZPL II guide: h times the module is the row height in
+                // dots; h defaults to the ^BY height.
+                let row_h = row_h.unwrap_or(self.bar_h) * self.module;
                 if baseline {
                     // ^FT sets the lower-left corner; the height is only
                     // known after encoding.

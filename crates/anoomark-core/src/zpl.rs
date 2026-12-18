@@ -16,19 +16,21 @@ fn dots(mm: f64, dpi: u32) -> u32 {
 }
 
 /// Escape field data. `^`, `~` and `_` would otherwise be read as command
-/// prefixes (or the hex indicator), so the field is emitted with `^FH_` and
-/// those bytes as `_XX` hex escapes. Returns `(needs_fh, escaped)`.
+/// prefixes (or the hex indicator), and control characters (such as the
+/// GS and RS separators in a MaxiCode message) would be dropped or break
+/// the line, so the field is emitted with `^FH_` and those bytes as `_XX`
+/// hex escapes. Returns `(needs_fh, escaped)`.
 pub(crate) fn escape_field(s: &str) -> (bool, String) {
-    if !s.contains(['^', '~', '_']) {
+    let special = |c: char| matches!(c, '^' | '~' | '_') || c.is_ascii_control();
+    if !s.contains(special) {
         return (false, s.to_string());
     }
     let mut out = String::with_capacity(s.len() + 8);
     for c in s.chars() {
-        match c {
-            '^' => out.push_str("_5E"),
-            '~' => out.push_str("_7E"),
-            '_' => out.push_str("_5F"),
-            c => out.push(c),
+        if special(c) {
+            let _ = write!(out, "_{:02X}", c as u32);
+        } else {
+            out.push(c);
         }
     }
     (true, out)
@@ -110,6 +112,7 @@ impl Template {
                     content,
                     rotation,
                     wrap,
+                    reverse,
                 } => {
                     let h = d(*height_mm).max(1);
                     let o = orientation(*rotation);
@@ -129,6 +132,9 @@ impl Template {
                         // newlines in the data into line breaks.
                         text = text.replace('\\', "\\\\").replace('\n', "\\&");
                     }
+                    if *reverse {
+                        z.push_str("^FR");
+                    }
                     field_data(&mut z, "", &text);
                 }
                 Element::Box {
@@ -137,11 +143,55 @@ impl Template {
                     width_mm,
                     height_mm,
                     thickness_mm,
+                    rounding,
+                    white,
                 } => {
                     let t = d(*thickness_mm).max(1);
                     let _ = write!(
                         z,
-                        "^FO{},{}^GB{},{},{t}^FS",
+                        "^FO{},{}^GB{},{},{t}",
+                        d(*x_mm),
+                        d(*y_mm),
+                        d(*width_mm).max(t),
+                        d(*height_mm).max(t)
+                    );
+                    if *white || *rounding > 0 {
+                        let _ = write!(z, ",{},{rounding}", if *white { 'W' } else { 'B' });
+                    }
+                    z.push_str("^FS");
+                }
+                Element::Ellipse {
+                    x_mm,
+                    y_mm,
+                    width_mm,
+                    height_mm,
+                    thickness_mm,
+                } => {
+                    let t = d(*thickness_mm).max(1);
+                    let (w, h) = (d(*width_mm).max(3), d(*height_mm).max(3));
+                    let _ = write!(z, "^FO{},{}", d(*x_mm), d(*y_mm));
+                    if w == h {
+                        let _ = write!(z, "^GC{w},{t}^FS");
+                    } else {
+                        let _ = write!(z, "^GE{w},{h},{t}^FS");
+                    }
+                }
+                Element::Line {
+                    x_mm,
+                    y_mm,
+                    width_mm,
+                    height_mm,
+                    thickness_mm,
+                    direction,
+                } => {
+                    let t = d(*thickness_mm).max(1);
+                    let o = match direction {
+                        crate::model::Diagonal::Down => 'L',
+                        crate::model::Diagonal::Up => 'R',
+                    };
+                    let _ = write!(
+                        z,
+                        "^FO{},{}^GD{},{},{t},B,{o}^FS",
                         d(*x_mm),
                         d(*y_mm),
                         d(*width_mm).max(t),
@@ -157,6 +207,12 @@ impl Template {
                     human_readable,
                     content,
                     rotation,
+                    check_digit,
+                    columns,
+                    security_level,
+                    mode,
+                    ratio,
+                    row_height,
                 } => {
                     let value = render(content, &values)?;
                     let m = (*module_dots).clamp(1, 10);
@@ -209,6 +265,64 @@ impl Template {
                                 "^BY{m}^{cmd}{o},{},{hr},N{extra}^FD{body}^FS",
                                 d(*height_mm).max(1)
                             );
+                        }
+                        Symbology::Code39 | Symbology::Itf => {
+                            let itf = *symbology == Symbology::Itf;
+                            let checked = if itf {
+                                anoomark_zpl::linear::itf(&value, *check_digit)
+                            } else {
+                                anoomark_zpl::linear::code39(&value, *check_digit)
+                            };
+                            checked.map_err(|e| {
+                                crate::Error::Template(format!("barcode `{value}`: {e}"))
+                            })?;
+                            let e = if *check_digit { 'Y' } else { 'N' };
+                            let h = d(*height_mm).max(1);
+                            // Ratio in tenths, as the printer takes it.
+                            let r = (ratio.unwrap_or(3.0).clamp(2.0, 3.0) * 10.0).round() / 10.0;
+                            if itf {
+                                let _ = write!(z, "^BY{m},{r}^B2{o},{h},{hr},N,{e}");
+                            } else {
+                                let _ = write!(z, "^BY{m},{r}^B3{o},{e},{h},{hr},N");
+                            }
+                            field_data(&mut z, "", &value);
+                        }
+                        Symbology::Pdf417 => {
+                            // Fix rows and columns, so printer and preview
+                            // lay out the same symbol. Rows are 3 modules
+                            // high, the ISO/IEC 15438 minimum.
+                            let bytes = value.as_bytes();
+                            let level = security_level.map_or_else(
+                                || {
+                                    anoomark_zpl::pdf417::recommended_level(
+                                        anoomark_zpl::pdf417::data_codewords(bytes),
+                                    )
+                                },
+                                u32::from,
+                            );
+                            let sym = anoomark_zpl::pdf417::encode(
+                                bytes,
+                                level,
+                                columns.map(usize::from),
+                                None,
+                                false,
+                            )
+                            .map_err(|e| crate::Error::Template(format!("PDF417: {e}")))?;
+                            let _ = write!(
+                                z,
+                                "^BY{m}^B7{o},{},{level},{},{},N",
+                                row_height.unwrap_or(3),
+                                sym.columns,
+                                sym.rows.len()
+                            );
+                            field_data(&mut z, "", &value);
+                        }
+                        Symbology::MaxiCode => {
+                            let md = mode.unwrap_or(2);
+                            anoomark_zpl::maxicode::encode(md, &value)
+                                .map_err(|e| crate::Error::Template(format!("MaxiCode: {e}")))?;
+                            let _ = write!(z, "^BD{md},1,1");
+                            field_data(&mut z, "", &value);
                         }
                         Symbology::Qr => {
                             // Model 2, magnification m; "QA," = error level Q, automatic input mode.

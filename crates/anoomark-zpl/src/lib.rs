@@ -33,4 +33,7 @@ mod svg;
 
 pub use parse::{parse, Command};
 pub use raster::Raster;
-pub use render::{render, Label, Paint, Shape, Warning};
+pub use render::{
+    builtin_font_size, field_number, object_name, render, split_formats, Label, Paint, Shape,
+    Warning,
+};
