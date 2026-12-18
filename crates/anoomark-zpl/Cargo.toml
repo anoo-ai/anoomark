@@ -22,4 +22,4 @@ qrcode.workspace = true
 workspace = true
 
 [dev-dependencies]
-rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "pdf417", "maxicode", "oned", "datamatrix", "qrcode"] }
+rxing = { version = "0.9.4", default-features = false, features = ["multi_barcode_readers", "aztec", "decoders", "encoding_rs", "pdf417", "maxicode", "oned", "datamatrix", "qrcode"] }

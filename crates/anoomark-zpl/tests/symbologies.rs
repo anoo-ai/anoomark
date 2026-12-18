@@ -134,3 +134,71 @@ fn pdf417_compaction_modes_and_shapes_read_back() {
         "A\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}B"
     );
 }
+
+#[test]
+fn aztec_sizes_and_modes_read_back() {
+    // Upper, lower, mixed, punctuation and digit modes, binary shift, and
+    // the ZPL size parameter: default, error percentage, compact and
+    // full-range layers, in every orientation.
+    let cases = [
+        ("HELLO WORLD", "0"),
+        ("Hello, World! 2026-12-18 #42", "0"),
+        ("https://example.com/track?id=ABC123&x=1", "50"),
+        ("parcel@example.com ~ ^_|\\ 0123456789", "104"),
+        ("1Z999AA10123456784", "205"),
+        ("PostNord [)>\u{1e}01\u{1d}02 \u{1d}03015151800000", "219"),
+    ];
+    for (data, size) in cases {
+        for o in ["N", "R", "I", "B"] {
+            let zpl = format!(
+                "^XA^PW520^LL520^FO40,40^BO{o},4,N,{size}^FH^FD{}^FS^XZ",
+                hex_escape(data)
+            );
+            assert_eq!(read_pure(&zpl, BarcodeFormat::AZTEC), data, "{zpl}");
+        }
+    }
+    let l = anoomark_zpl::render(
+        "^XA^FO0,0^BON,2,N,101^FD0123456789012345678901234567890123456789^FS^XZ",
+        203,
+    );
+    assert_eq!(l.warnings.len(), 1, "too long for one compact layer");
+}
+
+/// Decode a label that holds one symbol and nothing else, cropped to the
+/// symbol (rxing's Aztec detector starts from the image centre).
+fn read_pure(zpl: &str, format: BarcodeFormat) -> String {
+    let label = anoomark_zpl::render(zpl, 203);
+    assert!(label.warnings.is_empty(), "{:?}", label.warnings);
+    let r = label.rasterize(1.0);
+    let dark: Vec<(usize, usize)> = (0..r.height)
+        .flat_map(|y| (0..r.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.get(x, y))
+        .collect();
+    let x0 = dark.iter().map(|p| p.0).min().unwrap();
+    let x1 = dark.iter().map(|p| p.0).max().unwrap();
+    let y0 = dark.iter().map(|p| p.1).min().unwrap();
+    let y1 = dark.iter().map(|p| p.1).max().unwrap();
+    let m = 16;
+    let (w, h) = (x1 - x0 + 1 + 2 * m, y1 - y0 + 1 + 2 * m);
+    let mut luma = vec![255u8; w * h];
+    for &(x, y) in &dark {
+        luma[(y - y0 + m) * w + x - x0 + m] = 0;
+    }
+    let mut hints = DecodeHints::default();
+    rxing::helpers::detect_in_luma_with_hints(luma, w as u32, h as u32, Some(format), &mut hints)
+        .unwrap_or_else(|e| panic!("{format:?} not read from {zpl}: {e}"))
+        .getText()
+        .to_string()
+}
+
+fn hex_escape(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_control() || c == '_' || c == '^' || c == '~' {
+                format!("_{:02X}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}

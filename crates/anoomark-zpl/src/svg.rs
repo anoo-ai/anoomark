@@ -80,7 +80,7 @@ fn shape(s: &mut String, sh: &Shape, attr: &str) {
             let stretch = if *w > 0.0 {
                 format!(
                     r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
-                    w * 0.6 * text.chars().count() as f64
+                    w * crate::render::FONT0_ADVANCE * text.chars().count() as f64
                 )
             } else {
                 String::new()

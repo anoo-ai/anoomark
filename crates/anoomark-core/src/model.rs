@@ -82,6 +82,9 @@ pub enum Symbology {
     /// characters in mode 3), then the message.
     #[serde(rename = "maxicode")]
     MaxiCode,
+    /// Aztec Code (ISO/IEC 24778): any text; used on parcel labels by
+    /// Nordic and European carriers.
+    Aztec,
 }
 
 /// How a text element wraps: words move to the next line at `width_mm`,
@@ -170,6 +173,10 @@ pub enum Element {
         /// text on a filled box.
         #[serde(default, skip_serializing_if = "is_false")]
         reverse: bool,
+        /// Character width, for condensed or expanded text; the same as
+        /// the height when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font_width_mm: Option<f64>,
     },
     /// A rectangle outline (or a line when one side equals the thickness).
     Box {
@@ -190,6 +197,9 @@ pub enum Element {
         /// Draw in white instead of black (clears what is under it).
         #[serde(default, skip_serializing_if = "is_false")]
         white: bool,
+        /// Print reversed (ZPL `^FR`): white where it overlaps black.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reverse: bool,
     },
     /// An ellipse (a circle when width equals height), outlined or, when
     /// the thickness reaches the centre, filled.
@@ -222,6 +232,9 @@ pub enum Element {
         thickness_mm: f64,
         /// `down`: top-left to bottom-right; `up`: bottom-left to top-right.
         direction: Diagonal,
+        /// Draw in white instead of black.
+        #[serde(default, skip_serializing_if = "is_false")]
+        white: bool,
     },
     /// A 1D or 2D barcode.
     Barcode {
@@ -267,6 +280,23 @@ pub enum Element {
         /// minimum).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         row_height: Option<u8>,
+        /// Aztec symbol size, as ZPL `^BO` writes it: 1–99 is the error
+        /// correction percentage, 101–104 a compact symbol with 1–4 layers,
+        /// 201–232 a full-range symbol with 1–32 layers. Automatic (23%)
+        /// when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aztec_size: Option<u16>,
+        /// Data Matrix symbol rows (with `columns`, a fixed symbol size such
+        /// as 18 × 18); the smallest square that fits when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u8>,
+        /// QR error correction level: `L`, `M`, `Q` or `H` (`Q` when absent).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_correction: Option<char>,
+        /// Print reversed (ZPL `^FR`): white where it overlaps black, for
+        /// a symbol on a filled box.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reverse: bool,
     },
     /// A logo or other picture, printed in black and white.
     Image {
@@ -381,8 +411,17 @@ impl Template {
                     mode,
                     ratio,
                     row_height,
+                    aztec_size,
+                    rows,
+                    error_correction,
+                    symbology,
                     ..
                 } => {
+                    if aztec_size.is_some_and(|z| !matches!(z, 1..=99 | 101..=104 | 201..=232)) {
+                        return Err(crate::Error::Template(
+                            "aztec_size must be 1-99, 101-104 or 201-232".into(),
+                        ));
+                    }
                     if ratio.is_some_and(|r| !(2.0..=3.0).contains(&r)) {
                         return Err(crate::Error::Template(
                             "bar ratio must be 2.0 to 3.0".into(),
@@ -393,9 +432,24 @@ impl Template {
                             "PDF417 row_height must be at least 1".into(),
                         ));
                     }
-                    if columns.is_some_and(|c| !(1..=30).contains(&c)) {
+                    let dm = matches!(symbology, Symbology::DataMatrix | Symbology::Gs1DataMatrix);
+                    if !dm && columns.is_some_and(|c| !(1..=30).contains(&c)) {
                         return Err(crate::Error::Template(
                             "PDF417 columns must be 1 to 30".into(),
+                        ));
+                    }
+                    if dm
+                        && (columns.is_some() != rows.is_some()
+                            || columns.is_some_and(|c| !(8..=144).contains(&c))
+                            || rows.is_some_and(|r| !(8..=144).contains(&r)))
+                    {
+                        return Err(crate::Error::Template(
+                            "Data Matrix columns and rows go together, 8 to 144 each".into(),
+                        ));
+                    }
+                    if error_correction.is_some_and(|e| !matches!(e, 'L' | 'M' | 'Q' | 'H')) {
+                        return Err(crate::Error::Template(
+                            "QR error_correction must be L, M, Q or H".into(),
                         ));
                     }
                     if security_level.is_some_and(|s| s > 8) {
