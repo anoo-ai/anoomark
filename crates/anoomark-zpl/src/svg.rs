@@ -74,13 +74,18 @@ fn shape(s: &mut String, sh: &Shape, attr: &str) {
             h,
             w,
             text,
+            mono,
             rotation,
         } => {
-            // Font 0 is a condensed sans; approximate with a system sans.
-            let stretch = if *w > 0.0 {
+            // Trailing spaces draw nothing; leaving them out keeps the
+            // glyphs from being stretched over blank room.
+            let text = text.trim_end();
+            // Font 0 is a condensed sans; approximate with a system sans,
+            // stretched to the width the layout gives each character.
+            let stretch = if *w > 0.0 && !text.is_empty() {
                 format!(
                     r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
-                    w * crate::render::FONT0_ADVANCE * text.chars().count() as f64
+                    crate::render::text_width(*h, *w, *mono, text)
                 )
             } else {
                 String::new()

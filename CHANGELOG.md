@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Preview: text in scalable font 0 now gives each character its own advance (narrow `I`, `t`, `:` and spaces, wide `M`, `W`), from the public metrics of Liberation Sans Bold, instead of one average width for all. Captions such as `Item:` on the Dynamics 365 license plate label no longer run into the value placed after them; trailing spaces no longer stretch the drawn text. Bitmap fonts A–H stay fixed-pitch. The label D365 sent during the live mobile receiving test is now a regression test ([fixture](crates/anoomark-zpl/tests/fixtures/d365/README.md)).
+
 ## [0.2.0] - 2026-12-18
 
 Pre-alpha. The first release tested against a live Dynamics 365 environment: a free D365 Supply Chain Management trial printed through the AnooMark agent from the browser (ZPL and variables layouts) and from the Warehouse Management mobile app during purchase-order receiving, to the AnooMark printer emulator ([results](docs/poc/results.md)). Not yet tested on a physical printer. Also new: label template versions with four-eyes approval, a tamper-evident audit log, a label review page, webhook alerts, a fleet view, a failover pair, install and upgrade scripts, and preview and import of real-world ZPL including 19 carrier labels.

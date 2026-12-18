@@ -113,6 +113,10 @@ D365 setup: the admin user is linked to demo worker Julia Funderburk, whose mobi
 
 The label as printed by the emulator: "License plate label", "Item: A0001", "Qty: 10.00", and a Code 128 barcode carrying `000USMF-0000000055`.
 
+![The license plate label as AnooMark previews it](../img/d365-license-plate-preview.png)
+
+The first preview of this label ran "Item:" into "A0001" because every character of font 0 had the same width; the preview now uses per-character widths, and this exact ZPL is a regression test (`crates/anoomark-zpl/tests/d365_capture.rs`).
+
 Findings:
 
 - The first tap on Inbound returned "Server request failed with http error code 500" from D365; Reconnect fixed it. A blank app window also needed a restart once. Both are trial-environment hiccups, not AnooMark.
