@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::{code128, ean, gf, linear, maxicode, parse, pdf417, Command};
+use crate::{aztec, code128, ean, gf, linear, maxicode, parse, pdf417, Command};
 
 /// A primitive in printer dots, origin top-left.
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +135,13 @@ enum Pending {
     DataMatrix {
         mag: f64,
         esc: char,
+        /// Symbol columns and rows (`^BX` c, r); smallest square when absent.
+        size: Option<(usize, usize)>,
+    },
+    /// Aztec (`^BO`): module size and the ZPL size parameter.
+    Aztec {
+        mag: f64,
+        size: u16,
     },
     /// Code 39 (`^B3`) or Interleaved 2 of 5 (`^B2`).
     TwoWidth {
@@ -198,7 +205,7 @@ const MAX_PREVIEW_GRAPHIC: usize = 2 * 1024 * 1024;
 const NON_VISUAL: &[&str] = &[
     "XA", "XZ", "CI", "PQ", "PR", "MD", "MN", "MT", "MM", "PO", "PM", "JM", "FX", "CC", "CT", "JA",
     "JB", "JZ", "SD", "~SD", "PA", "MU", "LT", "LS", "JU", "TA", "JS", "CD", "SZ", "MF", "JT",
-    "ML", "PH", "PP", "CW", "JJ", "KD", "KL", "NC", "PF", "",
+    "ML", "PH", "PP", "CW", "JJ", "KD", "KL", "NC", "PF", "MC", "CV", "XB", "DN", "",
 ];
 
 /// Commands from earlier formats in the same stream that still apply to a
@@ -250,6 +257,26 @@ pub fn builtin_font_size(font: char, h: Option<f64>, w: Option<f64>) -> Option<(
     fixed_font(font).map(|(fh, fw)| (h.unwrap_or(fh), w.unwrap_or(fw)))
 }
 
+/// Text size the preview uses for `^A<font>,h,w` (or `^CF`): height and
+/// width in dots, as scalable font 0 would need them to draw the same
+/// line length (width 0: proportional to the height). `dflt` is the
+/// current default for missing values.
+pub fn font_cell(font: char, h: Option<f64>, w: Option<f64>, dflt: (f64, f64)) -> (f64, f64) {
+    let f = font.to_ascii_uppercase();
+    if let Some((bh, bw, gap)) = bitmap_font(f) {
+        let mh = h.map_or(1.0, |h| (h / bh).round().clamp(1.0, 10.0));
+        let mw = w.map_or(mh, |w| (w / bw).round().clamp(1.0, 10.0));
+        return (bh * mh, (bw + gap) * mw / FONT0_ADVANCE);
+    }
+    if let Some((fh, fw)) = fixed_font(f) {
+        return (
+            h.unwrap_or(fh),
+            w.unwrap_or(if h.is_some() { 0.0 } else { fw }),
+        );
+    }
+    (h.unwrap_or(dflt.0), w.unwrap_or(dflt.1))
+}
+
 /// Split ZPL into label formats (`^XA` … `^XZ`). Commands outside any
 /// format (downloads such as `~DG`, printer setup) are returned second.
 pub fn split_formats(zpl: &str) -> (Vec<Vec<Command>>, Vec<Command>) {
@@ -264,12 +291,9 @@ fn formats(cmds: Vec<Command>) -> (Vec<Vec<Command>>, Vec<Command>) {
     let mut cur: Option<Vec<Command>> = None;
     for cmd in cmds {
         match (cmd.name.as_str(), cur.as_mut()) {
-            ("XA", _) => {
-                if let Some(f) = cur.take() {
-                    out.push(f);
-                }
-                cur = Some(Vec::new());
-            }
+            // A second ^XA inside an open format does not start a new one.
+            ("XA", Some(_)) => {}
+            ("XA", None) => cur = Some(Vec::new()),
             ("XZ", Some(_)) => out.extend(cur.take()),
             (_, Some(f)) => f.push(cmd),
             (_, None) => outside.push(cmd),
@@ -277,6 +301,18 @@ fn formats(cmds: Vec<Command>) -> (Vec<Vec<Command>>, Vec<Command>) {
     }
     out.extend(cur);
     (out, outside)
+}
+
+/// Whether a format puts anything on the label: field data, a graphic or a
+/// recalled format. A setup format holding only settings and `^FX`
+/// comments does not.
+pub fn format_draws(f: &[Command]) -> bool {
+    f.iter().any(|c| {
+        matches!(
+            c.name.as_str(),
+            "FD" | "FV" | "SN" | "XF" | "GB" | "GC" | "GE" | "GD" | "GF" | "XG" | "IM"
+        )
+    })
 }
 
 /// Normalise a stored object name: `R:LOGO.GRF` and `LOGO` are the same.
@@ -406,6 +442,9 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
         label_reverse: false,
         field_start: 0,
         fn_set: false,
+        symbol: false,
+        right_justify: false,
+        next_text: None,
     };
     let (formats, outside) = formats(parse(zpl));
     let mut stored: HashMap<String, Vec<Command>> = HashMap::new();
@@ -424,10 +463,7 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
             stored.insert(name, f.into_iter().filter(|c| c.name != "DF").collect());
             continue;
         }
-        let draws = f
-            .iter()
-            .any(|c| matches!(c.name.as_str(), "FS" | "XF" | "GB" | "GF" | "XG"));
-        if draws {
+        if format_draws(&f) {
             chosen = Some(f);
             break;
         }
@@ -464,6 +500,23 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
     };
     for cmd in &cmds {
         st.apply(cmd);
+    }
+    let length_set = before.iter().chain(&cmds).any(|c| c.name == "LL");
+    if !length_set {
+        // No ^LL: the printer takes the length of the loaded media, so show
+        // everything the label draws (shipping labels run to 8 inches).
+        let bottom = st
+            .label
+            .shapes
+            .iter()
+            .map(|s| {
+                let (_, y, _, h) = extent(s);
+                y + h
+            })
+            .fold(0.0, f64::max);
+        if bottom > st.label.height {
+            st.label.height = bottom.ceil();
+        }
     }
     st.label
 }
@@ -502,6 +555,12 @@ struct State {
     field_start: usize,
     /// The current field's data came from a recall `^FN` value.
     fn_set: bool,
+    /// `^GS`: the field's letters are graphic symbols.
+    symbol: bool,
+    /// `^FO`/`^FT` justification 1: x is the right edge of the field.
+    right_justify: bool,
+    /// Where a `^FT` without a position continues: after the last text.
+    next_text: Option<(f64, f64)>,
 }
 
 /// A `^FB` field block: text wrapped to a width over at most `lines` lines.
@@ -576,6 +635,10 @@ fn wrap(text: &str, width: f64, cw: f64, max: usize) -> (Vec<String>, bool) {
         }
         lines.push(cur);
     }
+    // A trailing `\&` (common in generated labels) adds no visible line.
+    while lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
     let max = max.max(1);
     let cut = lines.len() > max;
     lines.truncate(max);
@@ -598,10 +661,19 @@ impl State {
             "LL" => self.label.height = n(0).unwrap_or(self.label.height),
             "LH" => self.home = (n(0).unwrap_or(0.0), n(1).unwrap_or(0.0)),
             "FO" | "FT" => {
-                self.origin = (
-                    n(0).unwrap_or(0.0) + self.home.0,
-                    n(1).unwrap_or(0.0) + self.home.1,
-                );
+                self.origin = match (cmd.name.as_str(), n(0), n(1)) {
+                    // ^FT with no position continues after the last text.
+                    ("FT", None, None) => self.next_text.unwrap_or(self.home),
+                    // Printers address whole dots: fractional positions
+                    // (some label generators write them) snap to the
+                    // nearest dot.
+                    (_, x, y) => (
+                        x.unwrap_or(0.0).round() + self.home.0,
+                        y.unwrap_or(0.0).round() + self.home.1,
+                    ),
+                };
+                // Third parameter 1: the position is the field's right edge.
+                self.right_justify = n(2) == Some(1.0);
                 self.baseline = cmd.name == "FT";
                 self.field_start = self.label.shapes.len();
             }
@@ -724,10 +796,45 @@ impl State {
                 if a.get(2).is_some_and(|q| !q.is_empty() && *q != "200") {
                     self.warn(cmd, "only Data Matrix ECC 200 is previewed");
                 }
+                let (c, r) = (n(3).map(|v| v as usize), n(4).map(|v| v as usize));
                 self.pending = Pending::DataMatrix {
                     mag: n(1).unwrap_or(self.module).max(1.0),
                     esc: a.get(6).and_then(|e| e.chars().next()).unwrap_or('~'),
+                    size: match (c, r) {
+                        (Some(c), Some(r)) if c > 0 && r > 0 => Some((c, r)),
+                        (Some(c), None) if c > 0 => Some((c, c)),
+                        _ => None,
+                    },
                 }
+            }
+            "BO" => {
+                // ^BOo,m,c,d,e,f,g: orientation, magnification, ECI flag,
+                // error control and size, menu symbol, structured append.
+                let a = cmd.args();
+                self.set_orient(a.first());
+                let dpi = f64::from(self.label.dpi);
+                let default_mag = if dpi <= 150.0 {
+                    1.0
+                } else if dpi <= 203.0 {
+                    2.0
+                } else if dpi <= 300.0 {
+                    3.0
+                } else {
+                    6.0
+                };
+                if a.get(4).is_some_and(|m| m.trim() == "Y")
+                    || a.get(5)
+                        .is_some_and(|f| f.trim().parse::<u32>().unwrap_or(1) > 1)
+                {
+                    self.warn(
+                        cmd,
+                        "Aztec menu and structured append symbols are not previewed",
+                    );
+                }
+                self.pending = Pending::Aztec {
+                    mag: n(1).unwrap_or(default_mag).clamp(1.0, 10.0),
+                    size: n(3).map_or(0, |v| v as u16),
+                };
             }
             "FW" => {
                 if let Some(o) = Orient::parse(cmd.params.chars().next()) {
@@ -737,6 +844,16 @@ impl State {
             }
             "FH" => self.hex = Some(cmd.params.chars().next().unwrap_or('_')),
             "FR" => self.reverse = true,
+            "GS" => {
+                // ^GSo,h,w: graphic symbols (registered, copyright,
+                // trademark, UL and CSA marks) at the given size.
+                if let Some(o) = Orient::parse(cmd.params.chars().next()) {
+                    self.orient = o;
+                }
+                self.font_h = n(1).unwrap_or(self.default_h);
+                self.font_w = n(2).unwrap_or(self.font_h);
+                self.symbol = true;
+            }
             "FD" | "FV" if !self.fn_set => self.data = Some(self.decode(&cmd.params)),
             "FD" | "FV" => {}
             "SN" => {
@@ -758,9 +875,10 @@ impl State {
             "LR" => self.label_reverse = cmd.params.trim().eq_ignore_ascii_case("Y"),
             "GB" => {
                 let start = self.label.shapes.len();
-                let t = n(2).unwrap_or(1.0).max(1.0);
-                let w = n(0).unwrap_or(t).max(t);
-                let h = n(1).unwrap_or(t).max(t);
+                // Sizes in whole dots, like positions.
+                let t = n(2).unwrap_or(1.0).round().max(1.0);
+                let w = n(0).unwrap_or(t).round().max(t);
+                let h = n(1).unwrap_or(t).round().max(t);
                 let r = n(4).unwrap_or(0.0).clamp(0.0, 8.0);
                 if r > 0.0 {
                     self.rounded_box(w, h, t, r);
@@ -932,18 +1050,7 @@ impl State {
     /// scale by whole multiples of their base size, others as given.
     /// The width returned is the one [`char_width`] expects.
     fn font_size(&self, f: char, h: Option<f64>, w: Option<f64>, dflt: (f64, f64)) -> (f64, f64) {
-        if let Some((bh, bw, gap)) = bitmap_font(f) {
-            let mh = h.map_or(1.0, |h| (h / bh).round().clamp(1.0, 10.0));
-            let mw = w.map_or(mh, |w| (w / bw).round().clamp(1.0, 10.0));
-            return (bh * mh, (bw + gap) * mw / 0.6);
-        }
-        if let Some((fh, fw)) = fixed_font(f) {
-            return (
-                h.unwrap_or(fh),
-                w.unwrap_or(if h.is_some() { 0.0 } else { fw }),
-            );
-        }
-        (h.unwrap_or(dflt.0), w.unwrap_or(dflt.1))
+        font_cell(f, h, w, dflt)
     }
 
     /// Remember a graphic downloaded with `~DGd:name,t,w,data`.
@@ -1017,15 +1124,41 @@ impl State {
         let orient = std::mem::replace(&mut self.orient, self.default_orient);
         // Draw unrotated, then turn the field's shapes about its origin.
         let (x, mut y) = self.origin;
-        let baseline = self.baseline && orient == Orient::N;
-        if self.baseline && orient != Orient::N && data.is_some() {
-            self.warn(cmd, "rotated ^FT fields are positioned approximately");
-        }
+        // ^FT: the field is laid out with its bottom-left corner (the text
+        // baseline) at the origin, then turned about that point.
+        let baseline = self.baseline;
         match (pending, data) {
             (_, None) => {}
             (Pending::None, Some(text)) => match self.block {
-                None => {
+                _ if self.symbol => {
                     if baseline {
+                        y -= self.font_h;
+                    }
+                    let text = text
+                        .chars()
+                        .filter_map(|c| match c.to_ascii_uppercase() {
+                            'A' => Some("\u{ae}"),
+                            'B' => Some("\u{a9}"),
+                            'C' => Some("\u{2122}"),
+                            'D' => Some("UL"),
+                            'E' => Some("CSA"),
+                            _ => None,
+                        })
+                        .collect();
+                    self.label.shapes.push(Shape::Text {
+                        x,
+                        y,
+                        h: self.font_h,
+                        w: self.font_w,
+                        text,
+                        rotation: 0,
+                    });
+                }
+                None => {
+                    let width = char_width(self.font_h, self.font_w) * text.chars().count() as f64;
+                    let x = if self.right_justify { x - width } else { x };
+                    if baseline {
+                        self.next_text = Some((x + width, y));
                         y -= self.font_h;
                     }
                     self.label.shapes.push(Shape::Text {
@@ -1078,9 +1211,21 @@ impl State {
                 }
                 // Mode D: bracketed GS1 data, printed with brackets. Other
                 // modes: ">8" is FNC1 and subset codes are dropped.
-                let encoded = if gs1 {
+                let encoded = if gs1 && field.trim_start().starts_with('(') {
                     code128::from_gs1_parens(&field)
                 } else {
+                    // Mode D without brackets, as carrier systems send it:
+                    // the data starts with FNC1 and spaces are not encoded.
+                    let field = if gs1 {
+                        let raw: String = field.chars().filter(|c| *c != ' ').collect();
+                        if raw.starts_with(">8") {
+                            raw
+                        } else {
+                            format!(">8{raw}")
+                        }
+                    } else {
+                        field
+                    };
                     let (input, problems) = code128::from_zpl_invocations(&field);
                     for p in problems {
                         self.warn(cmd, p);
@@ -1131,8 +1276,22 @@ impl State {
                 self.ean(cmd, x, y, kind, h, hr, &text)
             }
             (Pending::Qr { mag }, Some(text)) => self.qr(cmd, x, y, mag.clamp(1.0, 10.0), &text),
-            (Pending::DataMatrix { mag, esc }, Some(text)) => {
-                self.data_matrix(cmd, x, y, mag.clamp(1.0, 40.0), esc, &text)
+            (Pending::Aztec { mag, size }, Some(text)) => {
+                match aztec::encode(text.as_bytes(), size) {
+                    Ok(sym) => {
+                        for my in 0..sym.size {
+                            for mx in 0..sym.size {
+                                if sym.get(mx, my) {
+                                    self.rect(x + mx as f64 * mag, y + my as f64 * mag, mag, mag);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => self.warn(cmd, format!("cannot encode Aztec data: {e}")),
+                }
+            }
+            (Pending::DataMatrix { mag, esc, size }, Some(text)) => {
+                self.data_matrix(cmd, x, y, mag.clamp(1.0, 40.0), esc, size, &text)
             }
             (
                 Pending::TwoWidth {
@@ -1186,13 +1345,20 @@ impl State {
             (Pending::MaxiCode { mode }, Some(text)) => self.maxicode(cmd, x, y, mode, &text),
         }
         if orient != Orient::N {
-            rotate_shapes(&mut self.label.shapes[start..], self.origin, orient);
+            rotate_shapes(
+                &mut self.label.shapes[start..],
+                self.origin,
+                orient,
+                baseline,
+            );
         }
         if self.reverse || self.label_reverse {
             self.paint(self.field_start, Paint::Reverse);
         }
         self.field_start = self.label.shapes.len();
         self.fn_set = false;
+        self.symbol = false;
+        self.right_justify = false;
         self.font = self.default_font;
         self.hex = None;
         self.reverse = false;
@@ -1282,16 +1448,43 @@ impl State {
         }
     }
 
-    fn data_matrix(&mut self, cmd: &Command, x: f64, y: f64, mag: f64, esc: char, field: &str) {
+    #[allow(clippy::too_many_arguments)]
+    fn data_matrix(
+        &mut self,
+        cmd: &Command,
+        x: f64,
+        y: f64,
+        mag: f64,
+        esc: char,
+        size: Option<(usize, usize)>,
+        field: &str,
+    ) {
         use datamatrix::{DataMatrixBuilder, SymbolList};
         let (gs1, bytes, problems) = dm_escapes(field, esc);
         for p in problems {
             self.warn(cmd, p);
         }
-        let built = DataMatrixBuilder::new()
-            .with_symbol_list(SymbolList::default().enforce_square())
-            .with_fnc1_start(gs1)
-            .encode(&bytes);
+        let build = |list: SymbolList| {
+            DataMatrixBuilder::new()
+                .with_symbol_list(list)
+                .with_fnc1_start(gs1)
+                .encode(&bytes)
+        };
+        let built = match size {
+            Some((c, r)) => build(
+                SymbolList::default()
+                    .enforce_width_in(c..=c)
+                    .enforce_height_in(r..=r),
+            )
+            .or_else(|_| {
+                self.warn(
+                    cmd,
+                    format!("data does not fit a {c}x{r} Data Matrix; previewed at the smallest square that fits"),
+                );
+                build(SymbolList::default().enforce_square())
+            }),
+            None => build(SymbolList::default().enforce_square()),
+        };
         match built {
             Ok(dm) => {
                 let bm = dm.bitmap();
@@ -1549,8 +1742,17 @@ fn rounded_ring(x: f64, y: f64, w: f64, h: f64, r: f64) -> Vec<(f64, f64)> {
     pts
 }
 
-fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient) {
+/// Turns a field's shapes. A `^FO` field keeps the top-left corner of its
+/// turned bounding box at the origin; a `^FT` field (`about_origin`) turns
+/// about the origin itself.
+fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient, about_origin: bool) {
     let (ox, oy) = origin;
+    if about_origin {
+        for s in shapes.iter_mut() {
+            rotate_shape(s, (ox, oy), (0.0, 0.0), o);
+        }
+        return;
+    }
     // Bounding box of the unrotated field, relative to the origin.
     let (mut bw, mut bh) = (0.0f64, 0.0f64);
     for s in shapes.iter() {
@@ -1625,12 +1827,17 @@ fn extent(s: &Shape) -> (f64, f64, f64, f64) {
 
 /// Approximate advance of one character of scalable font 0.
 fn char_width(h: f64, w: f64) -> f64 {
+    // Without a width the printer scales font 0 proportionally, the same
+    // as a width equal to the height.
     if w > 0.0 {
-        w * 0.6
+        w * FONT0_ADVANCE
     } else {
-        h * 0.55
+        h * FONT0_ADVANCE
     }
 }
+
+/// Average advance of scalable font 0 per dot of character width.
+pub const FONT0_ADVANCE: f64 = 0.55;
 
 #[cfg(test)]
 mod tests {
@@ -1682,7 +1889,7 @@ mod tests {
             203,
         );
         let t = texts(&l);
-        assert_eq!(t[0], (48.0, 0.0, "ab".into()));
+        assert_eq!(t[0], (49.0, 0.0, "ab".into()));
         assert_eq!(t[1].2, "ab cd ef gh ij kl", "next field is not wrapped");
     }
 
@@ -1868,12 +2075,12 @@ mod tests {
         };
         assert_eq!(hr(&d).as_deref(), Some("(01)09506000134352(10)A1"));
         assert_eq!(hr(&n).as_deref(), Some("010950600013435210A1"));
-        assert_eq!(
-            render("^XA^FO0,0^BCN,50,Y,N,N,D^FD01^FS^XZ", 203)
-                .warnings
-                .len(),
-            1
-        );
+        // Mode D without brackets (as carrier systems send it): FNC1, then
+        // the digits, the same symbol as ">8" in mode N.
+        let plain = render("^XA^FO0,0^BCN,50,N,N,N,D^FD42053238^FS^XZ", 203);
+        let fnc1 = render("^XA^FO0,0^BCN,50,N,N,N,N^FD>842053238^FS^XZ", 203);
+        assert!(plain.warnings.is_empty(), "{:?}", plain.warnings);
+        assert_eq!(rects(&plain), rects(&fnc1));
     }
 
     #[test]

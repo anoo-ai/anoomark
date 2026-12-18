@@ -19,6 +19,7 @@
 //! assert!(svg.starts_with("<svg"));
 //! ```
 
+pub mod aztec;
 pub mod code128;
 pub mod ean;
 pub mod gf;
@@ -34,6 +35,6 @@ mod svg;
 pub use parse::{parse, Command};
 pub use raster::Raster;
 pub use render::{
-    builtin_font_size, field_number, object_name, render, split_formats, Label, Paint, Shape,
-    Warning,
+    builtin_font_size, field_number, font_cell, format_draws, object_name, render, split_formats,
+    Label, Paint, Shape, Warning,
 };

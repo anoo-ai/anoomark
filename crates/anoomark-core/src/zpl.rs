@@ -113,10 +113,12 @@ impl Template {
                     rotation,
                     wrap,
                     reverse,
+                    font_width_mm,
                 } => {
                     let h = d(*height_mm).max(1);
+                    let w = font_width_mm.map_or(h, |w| d(w).max(1));
                     let o = orientation(*rotation);
-                    let _ = write!(z, "^FO{},{}^A0{o},{h},{h}", d(*x_mm), d(*y_mm));
+                    let _ = write!(z, "^FO{},{}^A0{o},{h},{w}", d(*x_mm), d(*y_mm));
                     let mut text = render(content, &values)?;
                     if let Some(w) = wrap {
                         let _ = write!(
@@ -145,13 +147,15 @@ impl Template {
                     thickness_mm,
                     rounding,
                     white,
+                    reverse,
                 } => {
                     let t = d(*thickness_mm).max(1);
                     let _ = write!(
                         z,
-                        "^FO{},{}^GB{},{},{t}",
+                        "^FO{},{}{}^GB{},{},{t}",
                         d(*x_mm),
                         d(*y_mm),
+                        if *reverse { "^FR" } else { "" },
                         d(*width_mm).max(t),
                         d(*height_mm).max(t)
                     );
@@ -183,15 +187,17 @@ impl Template {
                     height_mm,
                     thickness_mm,
                     direction,
+                    white,
                 } => {
                     let t = d(*thickness_mm).max(1);
                     let o = match direction {
                         crate::model::Diagonal::Down => 'L',
                         crate::model::Diagonal::Up => 'R',
                     };
+                    let c = if *white { 'W' } else { 'B' };
                     let _ = write!(
                         z,
-                        "^FO{},{}^GD{},{},{t},B,{o}^FS",
+                        "^FO{},{}^GD{},{},{t},{c},{o}^FS",
                         d(*x_mm),
                         d(*y_mm),
                         d(*width_mm).max(t),
@@ -213,18 +219,27 @@ impl Template {
                     mode,
                     ratio,
                     row_height,
+                    aztec_size,
+                    reverse,
+                    rows,
+                    error_correction,
                 } => {
                     let value = render(content, &values)?;
                     let m = (*module_dots).clamp(1, 10);
                     let o = orientation(*rotation);
                     let hr = if *human_readable { 'Y' } else { 'N' };
                     let _ = write!(z, "^FO{},{}", d(*x_mm), d(*y_mm));
+                    if *reverse {
+                        z.push_str("^FR");
+                    }
                     match symbology {
                         Symbology::Code128 => {
                             let _ = write!(z, "^BY{m}^BC{o},{},{hr},N,N", d(*height_mm).max(1));
                             // ">" starts an invocation code (">8" is FNC1,
                             // ">:" a subset switch); "><" is a literal ">".
-                            field_data(&mut z, "", &value.replace('>', "><"));
+                            // GS in the content stands for FNC1.
+                            let data = value.replace('>', "><").replace('\u{1d}', ">8");
+                            field_data(&mut z, "", &data);
                         }
                         Symbology::Gs1_128 => {
                             let msg = gs1(&value)?;
@@ -239,7 +254,7 @@ impl Template {
                             // GS1 mode; later: separator). GS1 data never
                             // contains '|' (not in GS1 character set 82).
                             let data = msg.to_barcode_data().replace(anoomark_gs1::GS, "|1");
-                            let _ = write!(z, "^BX{o},{m},200,,,,|");
+                            let _ = write!(z, "^BX{o},{m},200,{},,|", dm_size(*columns, *rows));
                             field_data(&mut z, "|1", &data);
                         }
                         Symbology::Ean13 | Symbology::UpcA | Symbology::Ean8 => {
@@ -324,10 +339,18 @@ impl Template {
                             let _ = write!(z, "^BD{md},1,1");
                             field_data(&mut z, "", &value);
                         }
+                        Symbology::Aztec => {
+                            let size = aztec_size.unwrap_or(0);
+                            anoomark_zpl::aztec::encode(value.as_bytes(), size)
+                                .map_err(|e| crate::Error::Template(format!("Aztec: {e}")))?;
+                            let _ = write!(z, "^BO{o},{m},N,{size}");
+                            field_data(&mut z, "", &value);
+                        }
                         Symbology::Qr => {
                             // Model 2, magnification m; "QA," = error level Q, automatic input mode.
                             let _ = write!(z, "^BQN,2,{m}");
-                            field_data(&mut z, "QA,", &value);
+                            let level = error_correction.unwrap_or('Q');
+                            field_data(&mut z, &format!("{level}A,"), &value);
                         }
                         Symbology::DataMatrix => {
                             // Quality 200 = ECC 200. Name an escape character
@@ -339,13 +362,18 @@ impl Template {
                                 .find(|c| !value.contains(*c));
                             match esc {
                                 Some(e) => {
-                                    let _ = write!(z, "^BX{o},{m},200,,,,{e}");
+                                    let _ = write!(
+                                        z,
+                                        "^BX{o},{m},200,{},,{e}",
+                                        dm_size(*columns, *rows)
+                                    );
                                     field_data(&mut z, "", &value);
                                 }
                                 None => {
                                     // Every candidate occurs: double the
                                     // escape character to keep it literal.
-                                    let _ = write!(z, "^BX{o},{m},200,,,,|");
+                                    let _ =
+                                        write!(z, "^BX{o},{m},200,{},,|", dm_size(*columns, *rows));
                                     field_data(&mut z, "", &value.replace('|', "||"));
                                 }
                             }
@@ -373,6 +401,14 @@ impl Template {
         }
         z.push_str("^XZ\n");
         Ok(z)
+    }
+}
+
+/// `^BX` columns and rows parameters ("c,r"), empty for automatic.
+fn dm_size(columns: Option<u8>, rows: Option<u8>) -> String {
+    match (columns, rows) {
+        (Some(c), Some(r)) => format!("{c},{r}"),
+        _ => ",".to_string(),
     }
 }
 

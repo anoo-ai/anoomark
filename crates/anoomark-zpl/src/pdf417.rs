@@ -79,10 +79,11 @@ enum Sub {
     Punct,
 }
 
-/// Text compaction of `text` (all [`is_text`]), starting in alpha.
-fn text_compaction(text: &[u8], out: &mut Vec<u16>) {
+/// Text compaction of `text` (all [`is_text`]), starting in sub-mode
+/// `sub`. Returns the sub-mode in effect at the end, which a single-byte
+/// shift (913) keeps for the text after it.
+fn text_compaction(text: &[u8], mut sub: Sub, out: &mut Vec<u16>) -> Sub {
     let mut v: Vec<u16> = Vec::with_capacity(text.len() * 2);
-    let mut sub = Sub::Alpha;
     let mut i = 0;
     while i < text.len() {
         let c = text[i];
@@ -166,6 +167,7 @@ fn text_compaction(text: &[u8], out: &mut Vec<u16>) {
         v.push(29);
     }
     out.extend(v.chunks(2).map(|p| p[0] * 30 + p[1]));
+    sub
 }
 
 /// Numeric compaction: groups of up to 44 digits, each as base 900 of
@@ -220,6 +222,8 @@ fn byte_compaction(bytes: &[u8], out: &mut Vec<u16>) {
 fn high_level(data: &[u8]) -> Vec<u16> {
     let mut out = Vec::new();
     let mut text_mode = true;
+    // Text sub-mode: kept across a single-byte shift, reset by a latch.
+    let mut sub = Sub::Alpha;
     let mut i = 0;
     let digit_run = |from: usize| {
         data[from..]
@@ -245,8 +249,9 @@ fn high_level(data: &[u8]) -> Vec<u16> {
             if !text_mode {
                 out.push(LATCH_TEXT);
                 text_mode = true;
+                sub = Sub::Alpha;
             }
-            text_compaction(&data[i..j], &mut out);
+            sub = text_compaction(&data[i..j], sub, &mut out);
             i = j;
             continue;
         }

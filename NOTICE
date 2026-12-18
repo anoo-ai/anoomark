@@ -25,6 +25,13 @@ contain the MaxiCode module placement table, MaxiCode primary-message bit
 positions and the PDF417 codeword pattern tables from ZXing (Copyright ZXing
 authors, via the rxing Rust port), licensed under the Apache License 2.0;
 those two files are under the Apache License 2.0 only.
+crates/anoomark-zpl/src/aztec.rs is an Aztec Code encoder that follows the
+structure of the ZXing Aztec encoder (Copyright ZXing authors), licensed under
+the Apache License 2.0; that file is under the Apache License 2.0 only.
+
+crates/anoomark-zpl/tests/fixtures/carriers/ holds test labels from zebrash
+(https://github.com/ingridhq/zebrash), Copyright (c) 2024 Ingrid, licensed
+under the MIT license (see LICENSE-zebrash in that folder).
 
 A commercial license is also available from ANOO Intelligence, LLC;
 see COMMERCIAL.md or contact geeta@anoo.ai.

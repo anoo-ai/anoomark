@@ -50,6 +50,7 @@ enum Pending {
     DataMatrix {
         mag: u32,
         esc: char,
+        size: Option<(u8, u8)>,
     },
     TwoWidth {
         sym: Symbology,
@@ -64,6 +65,10 @@ enum Pending {
     },
     MaxiCode {
         mode: u8,
+    },
+    Aztec {
+        mag: u32,
+        size: u16,
     },
 }
 
@@ -95,6 +100,10 @@ fn barcode(
         mode: None,
         ratio: None,
         row_height: None,
+        aztec_size: None,
+        reverse: false,
+        rows: None,
+        error_correction: None,
     }
 }
 
@@ -107,6 +116,9 @@ struct State {
     baseline: bool,
     font_h: f64,
     default_h: f64,
+    /// Character width in dots for font 0 (0: proportional to the height).
+    font_w: f64,
+    default_w: f64,
     default_orient: u16,
     orient: u16,
     module: u32,
@@ -121,6 +133,10 @@ struct State {
     warnings: Vec<String>,
     /// `^FR` on the current field.
     reverse: bool,
+    /// `^LRY`: fields are printed reversed until `^LRN`.
+    label_reverse: bool,
+    /// `^FO`/`^FT` justification 1: x is the right edge of the field.
+    right_justify: bool,
     /// `^BY` wide-to-narrow ratio.
     ratio: f64,
     /// Built-in fonts other than 0 that were mapped to font 0.
@@ -195,6 +211,10 @@ impl State {
                     n(0).unwrap_or(0.0) + self.home.0,
                     n(1).unwrap_or(0.0) + self.home.1,
                 );
+                if cmd.name == "FT" && n(0).is_none() && n(1).is_none() {
+                    self.warn(cmd, "^FT without a position (after the previous text) imported at the label home");
+                }
+                self.right_justify = n(2) == Some(1.0);
                 self.baseline = cmd.name == "FT";
             }
             "FW" => {
@@ -205,18 +225,23 @@ impl State {
             }
             "CF" => {
                 let f = cmd.params.chars().next().filter(|c| *c != ',');
-                match f.and_then(|f| anoomark_zpl::builtin_font_size(f, n(1), n(2))) {
-                    Some((h, _)) => {
-                        self.default_h = h;
-                        self.fonts_mapped.extend(f.map(|c| c.to_ascii_uppercase()));
-                    }
-                    None => {
-                        if let Some(h) = n(1) {
-                            self.default_h = h;
-                        }
-                    }
+                if f.and_then(|f| anoomark_zpl::builtin_font_size(f, n(1), n(2)))
+                    .is_some()
+                {
+                    self.fonts_mapped.extend(f.map(|c| c.to_ascii_uppercase()));
+                }
+                if f.is_some_and(|f| f != '0') || n(1).is_some() || n(2).is_some() {
+                    let (h, w) = anoomark_zpl::font_cell(
+                        f.unwrap_or('0'),
+                        n(1),
+                        n(2),
+                        (self.default_h, self.default_w),
+                    );
+                    self.default_h = h;
+                    self.default_w = w;
                 }
                 self.font_h = self.default_h;
+                self.font_w = self.default_w;
             }
             "A" | "A@" => {
                 // ^A<font><o>,h,w; ^A@<o>,h,w,<font file> is a downloaded
@@ -227,13 +252,14 @@ impl State {
                     let mut c = cmd.params.chars();
                     (c.next().unwrap_or('0').to_ascii_uppercase(), c.next())
                 };
-                self.font_h = match anoomark_zpl::builtin_font_size(f, n(1), n(2)) {
-                    Some((h, _)) => {
-                        self.fonts_mapped.insert(f);
-                        h
-                    }
-                    None => n(1).unwrap_or(self.default_h),
-                };
+                if anoomark_zpl::builtin_font_size(f, n(1), n(2)).is_some() {
+                    self.fonts_mapped.insert(f);
+                }
+                // Same cell as the preview draws, so a condensed or bitmap
+                // font keeps its line length as font 0.
+                let (h, w) = anoomark_zpl::font_cell(f, n(1), n(2), (self.default_h, 0.0));
+                self.font_h = h;
+                self.font_w = w;
                 self.orient = orient(o).unwrap_or(self.default_orient);
             }
             "BY" => {
@@ -307,6 +333,25 @@ impl State {
                     );
                 }
             }
+            "BO" => {
+                let a = cmd.args();
+                if let Some(o) = orient(a.first().and_then(|o| o.chars().next())) {
+                    self.orient = o;
+                }
+                let default_mag = if self.dpi <= 150.0 {
+                    1
+                } else if self.dpi <= 203.0 {
+                    2
+                } else if self.dpi <= 300.0 {
+                    3
+                } else {
+                    6
+                };
+                self.pending = Pending::Aztec {
+                    mag: n(1).map_or(default_mag, |m| m.clamp(1.0, 10.0) as u32),
+                    size: n(3).map_or(0, |v| v as u16),
+                };
+            }
             "BD" => {
                 self.orient = 0;
                 let mode = n(0).map_or(2, |m| m as u8);
@@ -331,9 +376,15 @@ impl State {
                 let a = cmd.args();
                 self.orient =
                     orient(a.first().and_then(|o| o.chars().next())).unwrap_or(self.default_orient);
+                let (c, r) = (n(3).map(|v| v as u8), n(4).map(|v| v as u8));
                 self.pending = Pending::DataMatrix {
                     mag: n(1).map_or(self.module, |m| m.clamp(1.0, 10.0) as u32),
                     esc: a.get(6).and_then(|e| e.chars().next()).unwrap_or('~'),
+                    size: match (c, r) {
+                        (Some(c), Some(r)) if c > 0 && r > 0 => Some((c, r)),
+                        (Some(c), None) if c > 0 => Some((c, c)),
+                        _ => None,
+                    },
                 };
             }
             "FH" => self.hex = Some(cmd.params.chars().next().unwrap_or('_')),
@@ -359,11 +410,7 @@ impl State {
                     "serial number (^SN) imported as its starting value; use a field for the serial",
                 );
             }
-            "LR" => {
-                if cmd.params.trim().eq_ignore_ascii_case("Y") {
-                    self.warn(cmd, "reverse label (^LRY) is not imported");
-                }
-            }
+            "LR" => self.label_reverse = cmd.params.trim().eq_ignore_ascii_case("Y"),
             "GC" | "GE" => {
                 let (x, y) = self.origin;
                 let (w, h, t) = if cmd.name == "GC" {
@@ -396,8 +443,11 @@ impl State {
                     height_mm: self.mm(n(1).unwrap_or(t).max(t)),
                     thickness_mm: self.mm(t),
                     direction: if left { Diagonal::Down } else { Diagonal::Up },
+                    white: cmd
+                        .args()
+                        .get(3)
+                        .is_some_and(|c| c.eq_ignore_ascii_case("W")),
                 });
-                self.shape_color(cmd, 3);
             }
             "FB" => {
                 let align = cmd
@@ -430,16 +480,14 @@ impl State {
                     thickness_mm: self.mm(t),
                     rounding: n(4).unwrap_or(0.0).clamp(0.0, 8.0) as u8,
                     white,
+                    reverse: self.reverse || self.label_reverse,
                 });
-                if self.reverse {
-                    self.warn(cmd, "reversed box imported as a black box");
-                }
             }
             // Printer settings, not part of the label design.
             "CI" | "PQ" | "PR" | "MD" | "MN" | "MT" | "MM" | "PO" | "PM" | "JM" | "FX" | "CC"
             | "CT" | "LS" | "LT" | "PON" | "SD" | "DF" | "XF" | "IL" | "MU" | "TA" | "JS"
             | "JU" | "CD" | "" | "SZ" | "MF" | "JT" | "ML" | "PH" | "PP" | "CW" | "JJ" | "KD"
-            | "KL" | "NC" | "PF" | "DG" => {
+            | "KL" | "NC" | "PF" | "DG" | "MC" | "CV" | "XB" | "DN" => {
                 if cmd.name == "LS" && n(0).is_some_and(|v| v != 0.0) {
                     self.warn(cmd, "label shift is a printer setting and was not imported");
                 }
@@ -548,6 +596,16 @@ impl State {
     ) -> (Symbology, String) {
         match anoomark_gs1::Message::parse_unpaired(raw) {
             Ok(m) => (gs1, m.to_bracketed()),
+            // Code 128 content keeps FNC1 as GS, so the symbol is unchanged.
+            Err(e) if plain == Symbology::Code128 => {
+                self.warn(
+                    cmd,
+                    &format!(
+                        "not valid GS1 data ({e}); imported as Code 128 with its FNC1 characters"
+                    ),
+                );
+                (plain, format!("\u{1d}{raw}"))
+            }
             Err(e) => {
                 self.warn(
                     cmd,
@@ -557,6 +615,63 @@ impl State {
                 );
                 (plain, raw.replace('\u{1d}', ""))
             }
+        }
+    }
+
+    /// GS1 symbols on one label must agree (pairing rules, no AI twice
+    /// with different values). Carrier labels often break this, as their
+    /// barcodes are not GS1 logistic labels: then the GS1-128 symbols are
+    /// kept as Code 128 with their FNC1 characters, which prints the same.
+    fn check_gs1_label(&mut self) {
+        let msgs = |els: &[Element]| -> Vec<anoomark_gs1::Message> {
+            els.iter()
+                .filter_map(|el| match el {
+                    Element::Barcode {
+                        symbology: Symbology::Gs1_128 | Symbology::Gs1DataMatrix,
+                        content,
+                        ..
+                    } if !content.contains("{{") => {
+                        anoomark_gs1::Message::parse_unpaired(content).ok()
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let all = msgs(&self.elements);
+        if all.is_empty() {
+            return;
+        }
+        let Err(e) = anoomark_gs1::Message::combine(&all) else {
+            return;
+        };
+        let mut changed = 0;
+        for el in &mut self.elements {
+            if let Element::Barcode {
+                symbology: symbology @ Symbology::Gs1_128,
+                content,
+                ..
+            } = el
+            {
+                if content.contains("{{") {
+                    continue;
+                }
+                if let Ok(m) = anoomark_gs1::Message::parse_unpaired(content) {
+                    *symbology = Symbology::Code128;
+                    *content = format!("\u{1d}{}", m.to_barcode_data());
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.warnings.push(format!(
+                "the GS1 barcodes on this label do not form one GS1 message ({e}); \
+                 {changed} GS1-128 barcode{} imported as Code 128 with FNC1 characters",
+                if changed > 1 { "s" } else { "" }
+            ));
+        } else {
+            self.warnings.push(format!(
+                "the GS1 barcodes on this label do not form one GS1 message ({e})"
+            ));
         }
     }
 
@@ -628,6 +743,7 @@ impl State {
     }
 
     fn into_import(mut self, name: &str) -> Import {
+        self.check_gs1_label();
         if !self.fonts_mapped.is_empty() {
             let list: Vec<String> = self.fonts_mapped.iter().map(char::to_string).collect();
             self.warnings.push(format!(
@@ -754,10 +870,12 @@ impl State {
         let pending = std::mem::replace(&mut self.pending, Pending::None);
         let rotation = std::mem::replace(&mut self.orient, self.default_orient);
         let font_h = std::mem::replace(&mut self.font_h, self.default_h);
+        let font_w = std::mem::replace(&mut self.font_w, self.default_w);
         let block = self.block.take();
         let (x, mut y) = self.origin;
         let has_field = self.field.is_some();
-        let reverse = std::mem::take(&mut self.reverse);
+        let reverse = std::mem::take(&mut self.reverse) || self.label_reverse;
+        let right_justify = std::mem::take(&mut self.right_justify);
         self.hex = None;
         if data.is_none() && !has_field {
             return;
@@ -780,6 +898,20 @@ impl State {
                     Some(_) => block_text(&content),
                     None => content,
                 };
+                // Right-justified text: a one-line block from the left
+                // edge that ends at x, aligned right.
+                let (x_mm, block) = match block {
+                    None if right_justify && rotation == 0 => (
+                        0.0,
+                        Some(TextWrap {
+                            width_mm: x_mm,
+                            max_lines: 1,
+                            line_spacing_mm: 0.0,
+                            align: Align::Right,
+                        }),
+                    ),
+                    b => (x_mm, b),
+                };
                 Element::Text {
                     x_mm,
                     y_mm: self.mm(y.max(0.0)),
@@ -788,6 +920,8 @@ impl State {
                     rotation,
                     wrap: block,
                     reverse,
+                    font_width_mm: (font_w > 0.0 && (font_w - font_h).abs() > 0.5)
+                        .then(|| self.mm(font_w)),
                 }
             }
             Pending::Code128 { h, hr, gs1 } => {
@@ -795,6 +929,14 @@ impl State {
                     y -= h;
                 }
                 let (symbology, content) = match content.strip_prefix(">;>8") {
+                    // Mode D with plain data, as carrier systems send it:
+                    // FNC1 first, ">8" separators, spaces not encoded.
+                    _ if gs1 && !content.trim_start().starts_with('(') => {
+                        let raw =
+                            strip_invocations(&content.replace(' ', "").replace(">8", "\u{1d}"));
+                        let raw = raw.trim_start_matches('\u{1d}').to_string();
+                        self.gs1_or_plain(cmd, &raw, Symbology::Gs1_128, Symbology::Code128)
+                    }
                     _ if gs1 => {
                         if let Err(e) = anoomark_gs1::Message::parse_unpaired(&content) {
                             self.warn(
@@ -838,21 +980,25 @@ impl State {
                     rotation,
                 )
             }
-            Pending::Qr { mag } => barcode(
-                x_mm,
-                self.mm(y),
-                Symbology::Qr,
-                0.0,
-                mag,
-                false,
+            Pending::Qr { mag } => {
                 // "QA," = error level and input mode, added back on compile.
-                match content.split_once(',') {
-                    Some((hdr, rest)) if hdr.len() == 2 => rest.to_string(),
-                    _ => content,
-                },
-                0,
-            ),
-            Pending::DataMatrix { mag, esc } => {
+                let (level, content) = match content.split_once(',') {
+                    Some((hdr, rest)) if hdr.len() == 2 => {
+                        let l = hdr.chars().next().unwrap_or('Q').to_ascii_uppercase();
+                        (l, rest.to_string())
+                    }
+                    _ => ('Q', content),
+                };
+                let mut el = barcode(x_mm, self.mm(y), Symbology::Qr, 0.0, mag, false, content, 0);
+                if let Element::Barcode {
+                    error_correction, ..
+                } = &mut el
+                {
+                    *error_correction = matches!(level, 'L' | 'M' | 'H').then_some(level);
+                }
+                el
+            }
+            Pending::DataMatrix { mag, esc, size } => {
                 let lead = format!("{esc}1");
                 let (symbology, content) = match content.strip_prefix(&lead) {
                     Some(rest) => {
@@ -866,7 +1012,7 @@ impl State {
                     }
                     None => (Symbology::DataMatrix, self.dm_unescape(cmd, &content, esc)),
                 };
-                barcode(
+                let mut el = barcode(
                     x_mm,
                     self.mm(y),
                     symbology,
@@ -875,7 +1021,12 @@ impl State {
                     false,
                     content,
                     rotation,
-                )
+                );
+                if let (Element::Barcode { columns, rows, .. }, Some((c, r))) = (&mut el, size) {
+                    *columns = Some(c);
+                    *rows = Some(r);
+                }
+                el
             }
             Pending::TwoWidth { sym, h, hr, check } => {
                 if self.baseline && rotation == 0 {
@@ -932,6 +1083,22 @@ impl State {
                 }
                 el
             }
+            Pending::Aztec { mag, size } => {
+                let mut el = barcode(
+                    x_mm,
+                    self.mm(y.max(0.0)),
+                    Symbology::Aztec,
+                    0.0,
+                    mag,
+                    false,
+                    content,
+                    rotation,
+                );
+                if let Element::Barcode { aztec_size, .. } = &mut el {
+                    *aztec_size = (size != 0).then_some(size);
+                }
+                el
+            }
             Pending::MaxiCode { mode } => {
                 let mut el = barcode(
                     x_mm,
@@ -949,8 +1116,36 @@ impl State {
                 el
             }
         };
-        if reverse && !matches!(el, Element::Text { .. }) {
-            self.warn(cmd, "field reverse (^FR) is only imported for text");
+        let mut el = el;
+        // Data the symbology cannot encode prints nothing: leave it out
+        // rather than make a template that will not compile.
+        if let Element::Barcode {
+            symbology: sym @ (Symbology::Itf | Symbology::Code39),
+            content,
+            check_digit,
+            ..
+        } = &el
+        {
+            if !content.contains("{{") {
+                let check = *check_digit;
+                let r = match sym {
+                    Symbology::Itf => anoomark_zpl::linear::itf(content, check).err(),
+                    _ => anoomark_zpl::linear::code39(content, check).err(),
+                };
+                if let Some(e) = r {
+                    self.warn(
+                        cmd,
+                        &format!("barcode `{content}` left out: {e}, so the printer draws nothing"),
+                    );
+                    return;
+                }
+            }
+        }
+        match &mut el {
+            Element::Text { .. } => {}
+            Element::Barcode { reverse: r, .. } => *r = reverse,
+            _ if reverse => self.warn(cmd, "field reverse (^FR) is not imported for this field"),
+            _ => {}
         }
         self.elements.push(el);
     }
@@ -1021,6 +1216,8 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         baseline: false,
         font_h: 9.0,
         default_h: 9.0,
+        font_w: 0.0,
+        default_w: 0.0,
         default_orient: 0,
         orient: 0,
         module: 2,
@@ -1034,6 +1231,8 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         fields: Vec::new(),
         warnings: Vec::new(),
         reverse: false,
+        label_reverse: false,
+        right_justify: false,
         ratio: 3.0,
         fonts_mapped: BTreeSet::new(),
         graphics: HashMap::new(),
@@ -1043,10 +1242,7 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
     for cmd in outside.iter().chain(formats.iter().flatten()) {
         st.collect_download(cmd);
     }
-    let draws = |f: &[Command]| {
-        f.iter()
-            .any(|c| matches!(c.name.as_str(), "FS" | "XF" | "GB" | "GF" | "XG"))
-    };
+    let draws = |f: &[Command]| anoomark_zpl::format_draws(f);
     let mut stored: HashMap<String, usize> = HashMap::new();
     let mut chosen = None;
     for (i, f) in formats.iter().enumerate() {
@@ -1098,6 +1294,12 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         if cmd.name != "XF" {
             st.apply(cmd);
         }
+    }
+    // Without ^LL the label is as long as the loaded media: keep the
+    // length the preview shows, so nothing the label draws is cut off.
+    let length_set = formats[..=idx].iter().flatten().any(|c| c.name == "LL");
+    if !length_set {
+        st.height = st.height.max(anoomark_zpl::render(zpl, dpi as u32).height);
     }
     st.into_import(name)
 }
@@ -1293,7 +1495,7 @@ mod tests {
         let imp = import_zpl("^XA^FO0,0^BC^FD>;>8ABC>8DEF^FS^XZ", 203, "g");
         assert_eq!(imp.warnings.len(), 1, "{:?}", imp.warnings);
         assert!(matches!(&imp.template.elements[0],
-            Element::Barcode { symbology: Symbology::Code128, content, .. } if content == "ABCDEF"));
+            Element::Barcode { symbology: Symbology::Code128, content, .. } if content == "\u{1d}ABC\u{1d}DEF"));
         // Escapes in a plain Data Matrix are resolved, and survive a re-compile.
         let zpl = "^XA^FO0,0^BXN,4,200,,,,_^FDA_d066__C^FS^XZ";
         let imp = import_zpl(zpl, 203, "d");
