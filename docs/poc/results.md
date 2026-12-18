@@ -100,3 +100,22 @@ Findings:
 - The environment's web client sometimes hung on the loading screen for a minute or more after a save; it recovered on its own.
 
 Next: mobile receiving with the license plate layout (needs the free Warehouse Management app and a warehouse worker), then a real Zebra printer when one is available.
+
+### Later the same day: mobile receiving prints a license plate label
+
+The real warehouse flow, with no manual print step: Microsoft's Warehouse Management app 4.2.2.0 for Windows (free, Microsoft Store) on the same PC, user-based Microsoft Entra sign-in through Microsoft's global app (`"AuthCloud": "AzureGlobal"`, no app registration), connection to legal entity USMF.
+
+D365 setup: the admin user is linked to demo worker Julia Funderburk, whose mobile device user `24` (warehouse 24) was made the default user; the **Purchase Receive** menu item (Purchase order item receiving, Generate license plate = Yes) got **Print label = Yes**; document routing for purchase-order work in warehouse 24 prints Microsoft's demo "License plate" layout on `DOCK-01`. Test order `00000125`: 10 x A0001 (HDMI 6' Cables) into warehouse 24.
+
+| Test | Result |
+|---|---|
+| Mobile receiving (Inbound > Purchase Receive, PO 00000125, item A0001, qty 10) | **pass**: the receipt registered, D365 generated license plate `000USMF-0000000055` and sent the label by itself. The agent accepted job `f7da6bc1-…` at 10:19:48.685 UTC and printed it on `DOCK-01`. |
+
+The label as printed by the emulator: "License plate label", "Item: A0001", "Qty: 10.00", and a Code 128 barcode carrying `000USMF-0000000055`.
+
+Findings:
+
+- The first tap on Inbound returned "Server request failed with http error code 500" from D365; Reconnect fixed it. A blank app window also needed a restart once. Both are trial-environment hiccups, not AnooMark.
+- The app shows a "Usage terms" screen on first connect, which the signed-in user has to accept.
+
+With this, the D365 side of the proof of concept is complete on the emulator: browser-triggered ZPL, variables layout and mobile receiving all print through `https://poc.anoo.ai`. What remains is the same run on a physical Zebra printer.
