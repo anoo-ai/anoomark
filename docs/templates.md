@@ -35,7 +35,7 @@ Positions are millimetres from the top-left corner of the label.
 
 | `type` | Keys |
 |---|---|
-| `text` | `x_mm`, `y_mm`, `height_mm`, `content`, optional `font_width_mm` (character width for condensed or wide text, default: same as the height), optional `rotation`, optional `wrap` (below), optional `reverse` (white where it crosses black, for text on a filled box) |
+| `text` | `x_mm`, `y_mm`, `height_mm`, `content`, optional `font_width_mm` (character width for condensed or wide text, default: same as the height), optional `rotation`, optional `wrap` (below), optional `reverse` (white where it crosses black, for text on a filled box), optional `font` (a built-in printer font: bitmap `A` to `H` or `P` to `V`; default: the scalable font 0), optional `baseline` (true: (x, y) is where the text baseline starts, as ZPL `^FT` places it, and rotated text turns about that point; default: the top-left corner of the rotated box) |
 | `box` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, optional `thickness_mm` (default 0.3), `rounding` (0 square to 8, default 0), `white` (draw in white, default false), `reverse` (invert what is under it, default false). A straight line is a thin box. |
 | `ellipse` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, optional `thickness_mm` (default 0.3). Equal width and height make a circle; a thickness reaching the centre fills it. |
 | `line` | `x_mm`, `y_mm`, `width_mm`, `height_mm`, `direction` (`down`: top-left to bottom-right, `up`: bottom-left to top-right), optional `thickness_mm`, optional `white`. A diagonal, for example the sides of a hazard diamond. |

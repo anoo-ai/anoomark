@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `anoomark-zpl`: `Label::symbols` lists every barcode drawn (symbology, box, X dimension, rotation, expected data, GS1, field shapes); `Shape::bounds` gives a shape's box, rotated text included.
 
 ### Fixed
+- Import: text keeps the built-in printer font it was printed with (bitmap fonts `A` to `H`, `P` to `V`) instead of being mapped to the scalable font 0, and rotated text placed with `^FT` keeps its baseline anchor, so it no longer moves after import. Found by migrating a library of 46 public print jobs; the carrier label test now checks that every text lands in the same place (within a dot), not only that the same words appear. New template keys `font` and `baseline` on text; `anoomark_zpl::font_params` gives the `^A` height and width that draw a character cell.
 - Preview: text in scalable font 0 now gives each character its own advance (narrow `I`, `t`, `:` and spaces, wide `M`, `W`), from the public metrics of Liberation Sans Bold, instead of one average width for all. Captions such as `Item:` on the Dynamics 365 license plate label no longer run into the value placed after them; trailing spaces no longer stretch the drawn text. Bitmap fonts A–H stay fixed-pitch. The label D365 sent during the live mobile receiving test is now a regression test ([fixture](crates/anoomark-zpl/tests/fixtures/d365/README.md)).
 
 ## [0.2.0] - 2026-12-18
