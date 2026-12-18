@@ -1,0 +1,8 @@
+"template": "$SystemVariables.LabelFile$",
+"copies": $SystemVariables.Quantity$,
+"variables": {
+{{Row Table=LabelLayoutVariable
+"$LabelLayoutVariable.Variable$": "$LabelLayoutVariable.Value$",
+}}
+"source": "d365"
+}
