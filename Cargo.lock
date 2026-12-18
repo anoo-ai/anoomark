@@ -55,9 +55,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "anoomark-check"
+version = "0.2.0"
+dependencies = [
+ "anoomark-gs1",
+ "anoomark-zpl",
+ "rxing",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "anoomark-cli"
 version = "0.2.0"
 dependencies = [
+ "anoomark-check",
  "anoomark-core",
  "anoomark-d365",
  "anoomark-gs1",

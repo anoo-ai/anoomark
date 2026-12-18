@@ -1,0 +1,25 @@
+[package]
+name = "anoomark-check"
+description = "Preflight checks for printer labels: read back every barcode, check quiet zones, label edges, bar widths and GS1 data before a label prints."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["label", "barcode", "zpl", "gs1", "verification"]
+categories = ["encoding", "rendering"]
+
+[dependencies]
+anoomark-zpl.workspace = true
+anoomark-gs1.workspace = true
+serde.workspace = true
+rxing = { version = "0.9.4", default-features = false, features = ["multi_barcode_readers", "aztec", "decoders", "encoding_rs", "pdf417", "maxicode", "oned", "datamatrix", "qrcode"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

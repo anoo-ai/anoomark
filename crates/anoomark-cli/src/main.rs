@@ -72,6 +72,27 @@ enum Cmd {
         /// ZPL file, or `-` for stdin.
         zpl: PathBuf,
     },
+    /// Preflight check before printing: read back every barcode and compare
+    /// it with its data, check quiet zones, label edges, bar widths and GS1
+    /// data. Exits with status 1 when the label has errors.
+    ///
+    /// Input: ZPL, or a JSON template with `--data`/`--set` values.
+    Check {
+        /// ZPL or template file, or `-` for ZPL on stdin.
+        file: PathBuf,
+        /// Data file for a template: a JSON object of field values.
+        #[arg(short, long)]
+        data: Option<PathBuf>,
+        /// Field value for a template, repeatable: --set sku=A-100
+        #[arg(long = "set", value_name = "FIELD=VALUE")]
+        sets: Vec<String>,
+        /// Printer resolution in dots per inch.
+        #[arg(long, default_value_t = 203)]
+        dpi: u32,
+        /// Print the report as JSON (for programs and AI agents).
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a printer emulator: accept ZPL on a raw TCP port and save each
     /// label as .zpl and a .svg preview. No hardware needed for demos and tests.
     Emulate {
@@ -326,6 +347,39 @@ fn main() -> Result<()> {
                     );
                 }
                 None => print!("{json}"),
+            }
+        }
+        Cmd::Check {
+            file,
+            data,
+            sets,
+            dpi,
+            json,
+        } => {
+            let input = read_input(&file)?;
+            let zpl = if input.trim_start().starts_with('{') {
+                let t = Template::from_json(&input)?;
+                let mut values: Data = match data {
+                    Some(p) => serde_json::from_str(&read_input(&p)?)
+                        .context("data must be a JSON object of strings")?,
+                    None => Data::new(),
+                };
+                for s in sets {
+                    let (k, v) = s.split_once('=').context("--set expects FIELD=VALUE")?;
+                    values.insert(k.to_string(), v.to_string());
+                }
+                t.compile_zpl(&values, dpi)?
+            } else {
+                input
+            };
+            let report = anoomark_check::check_zpl(&zpl, dpi);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.to_text());
+            }
+            if !report.passed() {
+                std::process::exit(1);
             }
         }
         Cmd::Lint { zpl } => {

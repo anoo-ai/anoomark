@@ -4,6 +4,7 @@ members = [
   "crates/anoomark-core",
   "crates/anoomark-zpl",
   "crates/anoomark-gs1",
+  "crates/anoomark-check",
   "crates/anoomark-d365",
   "crates/anoomark-agent",
   "crates/anoomark-cli",
@@ -24,6 +25,7 @@ categories = ["encoding", "rendering", "command-line-utilities"]
 anoomark-core = { path = "crates/anoomark-core", version = "0.2.0" }
 anoomark-zpl = { path = "crates/anoomark-zpl", version = "0.2.0" }
 anoomark-gs1 = { path = "crates/anoomark-gs1", version = "0.2.0" }
+anoomark-check = { path = "crates/anoomark-check", version = "0.2.0" }
 anoomark-d365 = { path = "crates/anoomark-d365", version = "0.2.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -112,6 +112,93 @@ pub struct Label {
     pub shapes: Vec<Shape>,
     /// Unsupported or suspicious commands.
     pub warnings: Vec<Warning>,
+    /// Every barcode drawn, with where it is and what it should read as,
+    /// for preflight checks (read-back, quiet zones, edges).
+    pub symbols: Vec<Symbol>,
+}
+
+/// Barcode symbologies the previewer draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Symbology {
+    /// Code 128, including GS1-128 (`^BC`).
+    Code128,
+    /// EAN-13 (`^BE`).
+    Ean13,
+    /// UPC-A (`^BU`).
+    UpcA,
+    /// EAN-8 (`^B8`).
+    Ean8,
+    /// Code 39 (`^B3`).
+    Code39,
+    /// Interleaved 2 of 5, including ITF-14 (`^B2`).
+    Itf,
+    /// QR Code (`^BQ`).
+    Qr,
+    /// Data Matrix ECC 200, including GS1 Data Matrix (`^BX`).
+    DataMatrix,
+    /// Aztec Code (`^BO`).
+    Aztec,
+    /// PDF417 (`^B7`).
+    Pdf417,
+    /// MaxiCode (`^BD`).
+    MaxiCode,
+}
+
+impl Symbology {
+    /// One-dimensional (bars only, read across).
+    pub fn is_linear(self) -> bool {
+        matches!(
+            self,
+            Self::Code128 | Self::Ean13 | Self::UpcA | Self::Ean8 | Self::Code39 | Self::Itf
+        )
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Code128 => "Code 128",
+            Self::Ean13 => "EAN-13",
+            Self::UpcA => "UPC-A",
+            Self::Ean8 => "EAN-8",
+            Self::Code39 => "Code 39",
+            Self::Itf => "Interleaved 2 of 5",
+            Self::Qr => "QR Code",
+            Self::DataMatrix => "Data Matrix",
+            Self::Aztec => "Aztec",
+            Self::Pdf417 => "PDF417",
+            Self::MaxiCode => "MaxiCode",
+        }
+    }
+}
+
+/// A barcode on a rendered label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Symbol {
+    /// Symbology.
+    pub symbology: Symbology,
+    /// Bounding box of the symbol's bars or modules, in dots, after rotation.
+    pub x: f64,
+    /// Top.
+    pub y: f64,
+    /// Width.
+    pub w: f64,
+    /// Height.
+    pub h: f64,
+    /// Narrow bar or module size in dots (X dimension).
+    pub module: f64,
+    /// Field rotation in degrees (0, 90, 180, 270).
+    pub rotation: u16,
+    /// What a scanner should return, with FNC1 separators as ASCII 29 and
+    /// no symbology identifier; `None` when the previewer cannot tell
+    /// (MaxiCode structured messages, Code 39 with a check character).
+    pub data: Option<String>,
+    /// GS1 data (leading FNC1).
+    pub gs1: bool,
+    /// Byte offset of the field's `^FS`.
+    pub offset: usize,
+    /// Index range of this field's shapes in [`Label::shapes`] (bars and
+    /// its human-readable line).
+    pub shapes: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -416,7 +503,9 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
             height: 6.0 * f64::from(dpi),
             shapes: Vec::new(),
             warnings: Vec::new(),
+            symbols: Vec::new(),
         },
+        sym: None,
         home: (0.0, 0.0),
         origin: (0.0, 0.0),
         baseline: false,
@@ -521,8 +610,12 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
     st.label
 }
 
+/// The symbol the current field drew: kind, module, expected data, GS1.
+type SymInfo = (Symbology, f64, Option<String>, bool);
+
 struct State {
     label: Label,
+    sym: Option<SymInfo>,
     home: (f64, f64),
     origin: (f64, f64),
     baseline: bool,
@@ -1240,9 +1333,19 @@ impl State {
                     Ok((input, text))
                 };
                 match encoded.and_then(|(input, text)| {
-                    code128::encode_input_widths(&input).map(|w| (w, text))
+                    code128::encode_input_widths(&input).map(|w| (w, text, input))
                 }) {
-                    Ok((widths, text)) => {
+                    Ok((widths, text, input)) => {
+                        let lead = matches!(input.first(), Some(code128::Input::Fnc1));
+                        let data: String = input
+                            .iter()
+                            .skip(usize::from(lead))
+                            .map(|i| match i {
+                                code128::Input::Byte(b) => char::from(*b),
+                                code128::Input::Fnc1 => '\u{1d}',
+                            })
+                            .collect();
+                        self.sym = Some((Symbology::Code128, self.module, Some(data), lead));
                         let mut cx = x;
                         for (i, wm) in widths.iter().enumerate() {
                             let w = f64::from(*wm) * self.module;
@@ -1279,6 +1382,7 @@ impl State {
             (Pending::Aztec { mag, size }, Some(text)) => {
                 match aztec::encode(text.as_bytes(), size) {
                     Ok(sym) => {
+                        self.sym = Some((Symbology::Aztec, mag, Some(text.clone()), false));
                         for my in 0..sym.size {
                             for mx in 0..sym.size {
                                 if sym.get(mx, my) {
@@ -1312,7 +1416,22 @@ impl State {
                     linear::code39(&text, check)
                 };
                 match sym {
-                    Ok(sym) => self.two_width(x, y, h, hr, above, &sym),
+                    Ok(sym) => {
+                        let data = if itf {
+                            Some(sym.text.chars().filter(char::is_ascii_digit).collect())
+                        } else if check {
+                            None
+                        } else {
+                            Some(text.clone())
+                        };
+                        let kind = if itf {
+                            Symbology::Itf
+                        } else {
+                            Symbology::Code39
+                        };
+                        self.sym = Some((kind, self.module, data, false));
+                        self.two_width(x, y, h, hr, above, &sym);
+                    }
                     Err(e) => self.warn(
                         cmd,
                         format!(
@@ -1351,6 +1470,35 @@ impl State {
                 orient,
                 baseline,
             );
+        }
+        if let Some((symbology, module, data, gs1)) = self.sym.take() {
+            let end = self.label.shapes.len();
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for s in &self.label.shapes[start..end] {
+                if matches!(s, Shape::Text { .. }) {
+                    continue;
+                }
+                let (x, y, w, h) = extent(s);
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + w);
+                y1 = y1.max(y + h);
+            }
+            if x0 <= x1 && !self.truncated {
+                self.label.symbols.push(Symbol {
+                    symbology,
+                    x: x0,
+                    y: y0,
+                    w: x1 - x0,
+                    h: y1 - y0,
+                    module,
+                    rotation: orient.degrees(),
+                    data,
+                    gs1,
+                    offset: cmd.offset,
+                    shapes: start..end,
+                });
+            }
         }
         if self.reverse || self.label_reverse {
             self.paint(self.field_start, Paint::Reverse);
@@ -1496,6 +1644,12 @@ impl State {
         };
         match built {
             Ok(dm) => {
+                self.sym = Some((
+                    Symbology::DataMatrix,
+                    mag,
+                    Some(String::from_utf8_lossy(&bytes).into_owned()),
+                    gs1,
+                ));
                 let bm = dm.bitmap();
                 let width = bm.width();
                 let bits = bm.bits();
@@ -1517,6 +1671,12 @@ impl State {
             Ok(s) => s,
             Err(e) => return self.warn(cmd, format!("cannot encode EAN/UPC data: {e}")),
         };
+        let kind = match kind {
+            b'E' => Symbology::Ean13,
+            b'U' => Symbology::UpcA,
+            _ => Symbology::Ean8,
+        };
+        self.sym = Some((kind, self.module, Some(sym.digits.clone()), false));
         // Guard bars extend below the data bars, where the digits go.
         let m = self.module;
         let ext = 5.0 * m;
@@ -1614,6 +1774,7 @@ impl State {
         let width = sym.rows.first().map_or(0, Vec::len);
         let rows = sym.rows.len();
         let m = self.module;
+        self.sym = Some((Symbology::Pdf417, m, Some(text.to_string()), false));
         self.bitmap_xy(x, y, (m, row_h), width, rows, |c, r| sym.rows[r][c]);
     }
 
@@ -1626,6 +1787,7 @@ impl State {
         };
         let pitch = 1.11 * f64::from(self.label.dpi) / 30.0;
         let row = pitch * 3f64.sqrt() / 2.0;
+        self.sym = Some((Symbology::MaxiCode, pitch, None, false));
         // Pointed-top hexagon, a little smaller than its cell.
         let r = pitch / 3f64.sqrt() * 0.92;
         for (gy, cells) in grid.iter().enumerate() {
@@ -1677,6 +1839,7 @@ impl State {
         };
         match QrCode::with_error_correction_level(payload.as_bytes(), ec) {
             Ok(code) => {
+                self.sym = Some((Symbology::Qr, mag, Some(payload.to_string()), false));
                 let n = code.width();
                 for (i, c) in code.to_colors().iter().enumerate() {
                     if *c == qrcode::Color::Dark {
@@ -1807,6 +1970,29 @@ fn rotate_shape(s: &mut Shape, (ox, oy): (f64, f64), (bw, bh): (f64, f64), o: Or
             // The unrotated top-left corner, carried through the turn.
             (*x, *y) = point(*x, *y);
             *rotation = o.degrees();
+        }
+    }
+}
+
+impl Shape {
+    /// Approximate bounding box (x, y, w, h) in dots. Text is estimated
+    /// from scalable font 0 widths and does not account for rotation.
+    pub fn bounds(&self) -> (f64, f64, f64, f64) {
+        match self {
+            Shape::Text {
+                x, y, h, rotation, ..
+            } => {
+                let (_, _, len, _) = extent(self);
+                // (x, y) is where the unrotated top-left corner lands.
+                match rotation {
+                    90 => (x - h, *y, *h, len),
+                    180 => (x - len, y - h, len, *h),
+                    270 => (*x, y - len, *h, len),
+                    _ => (*x, *y, len, *h),
+                }
+            }
+            Shape::Paint { shape, .. } => shape.bounds(),
+            _ => extent(self),
         }
     }
 }
