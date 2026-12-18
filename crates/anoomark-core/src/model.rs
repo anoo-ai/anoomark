@@ -177,6 +177,19 @@ pub enum Element {
         /// the height when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         font_width_mm: Option<f64>,
+        /// A built-in printer font other than the scalable font 0: a
+        /// bitmap font `A` to `H` (fixed pitch, scaled by whole multiples)
+        /// or `P` to `V`. Imported labels keep the font they were made
+        /// with, so they print the same. Absent: font 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<String>,
+        /// Place the text by its baseline, as ZPL `^FT` does: (x, y) is
+        /// where the baseline starts (of the last line, for a wrapped
+        /// block) and rotated text turns about that point. Imported labels
+        /// keep it so rotated text prints where it did. Absent: (x, y) is
+        /// the top-left corner of the rotated box.
+        #[serde(default, skip_serializing_if = "is_false")]
+        baseline: bool,
     },
     /// A rectangle outline (or a line when one side equals the thickness).
     Box {
@@ -399,6 +412,14 @@ impl Template {
                     return Err(crate::Error::Template(
                         "wrap line_spacing_mm must be 0 or more".into(),
                     ));
+                }
+            }
+            if let Element::Text { font: Some(f), .. } = el {
+                let ok = matches!(f.as_bytes(), [b'A'..=b'H' | b'P'..=b'V']);
+                if !ok {
+                    return Err(crate::Error::Template(format!(
+                        "font `{f}` is not a built-in printer font: use A to H or P to V, or leave it out for font 0"
+                    )));
                 }
             }
             match el {

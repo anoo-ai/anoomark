@@ -368,6 +368,22 @@ pub fn font_cell(font: char, h: Option<f64>, w: Option<f64>, dflt: (f64, f64)) -
     (h.unwrap_or(dflt.0), w.unwrap_or(dflt.1))
 }
 
+/// The `^A<font>,h,w` parameters that give a text cell of `cell_h` by
+/// `cell_w` dots as [`font_cell`] reports it: the inverse of
+/// [`font_cell`] for the built-in fonts A–H and P–V. `w` is 0 for a P–V
+/// font drawn proportionally. `None` for font 0 and unknown fonts.
+pub fn font_params(font: char, cell_h: f64, cell_w: f64) -> Option<(f64, f64)> {
+    let f = font.to_ascii_uppercase();
+    if let Some((bh, bw, gap)) = bitmap_font(f) {
+        let mh = (cell_h / bh).round().clamp(1.0, 10.0);
+        let mw = (cell_w * FONT0_ADVANCE / (bw + gap))
+            .round()
+            .clamp(1.0, 10.0);
+        return Some((bh * mh, bw * mw));
+    }
+    fixed_font(f).map(|_| (cell_h, cell_w))
+}
+
 /// Split ZPL into label formats (`^XA` … `^XZ`). Commands outside any
 /// format (downloads such as `~DG`, printer setup) are returned second.
 pub fn split_formats(zpl: &str) -> (Vec<Vec<Command>>, Vec<Command>) {

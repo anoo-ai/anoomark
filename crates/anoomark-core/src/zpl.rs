@@ -114,11 +114,37 @@ impl Template {
                     wrap,
                     reverse,
                     font_width_mm,
+                    font,
+                    baseline,
                 } => {
+                    let at = if *baseline { "FT" } else { "FO" };
                     let h = d(*height_mm).max(1);
                     let w = font_width_mm.map_or(h, |w| d(w).max(1));
                     let o = orientation(*rotation);
-                    let _ = write!(z, "^FO{},{}^A0{o},{h},{w}", d(*x_mm), d(*y_mm));
+                    let f = font
+                        .as_deref()
+                        .and_then(|f| f.chars().next())
+                        .unwrap_or('0');
+                    match anoomark_zpl::font_params(f, f64::from(h), f64::from(w)) {
+                        // A built-in font: the parameters that draw this cell.
+                        Some((fh, fw)) if font_width_mm.is_some() && fw > 0.0 => {
+                            let _ = write!(
+                                z,
+                                "^{at}{},{}^A{f}{o},{},{}",
+                                d(*x_mm),
+                                d(*y_mm),
+                                fh.round(),
+                                fw.round()
+                            );
+                        }
+                        Some((fh, _)) => {
+                            let _ =
+                                write!(z, "^{at}{},{}^A{f}{o},{}", d(*x_mm), d(*y_mm), fh.round());
+                        }
+                        None => {
+                            let _ = write!(z, "^{at}{},{}^A0{o},{h},{w}", d(*x_mm), d(*y_mm));
+                        }
+                    }
                     let mut text = render(content, &values)?;
                     if let Some(w) = wrap {
                         let _ = write!(

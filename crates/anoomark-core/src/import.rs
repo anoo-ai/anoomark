@@ -14,7 +14,7 @@
 //! What is not understood is kept out of the template and reported in
 //! [`Import::warnings`], so nothing is dropped silently.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use anoomark_zpl::{object_name, split_formats, Command};
 
@@ -119,6 +119,9 @@ struct State {
     /// Character width in dots for font 0 (0: proportional to the height).
     font_w: f64,
     default_w: f64,
+    /// Current and default font letter (`0`, or a built-in font).
+    font: char,
+    default_font: char,
     default_orient: u16,
     orient: u16,
     module: u32,
@@ -139,8 +142,6 @@ struct State {
     right_justify: bool,
     /// `^BY` wide-to-narrow ratio.
     ratio: f64,
-    /// Built-in fonts other than 0 that were mapped to font 0.
-    fonts_mapped: BTreeSet<char>,
     /// Graphics downloaded with `~DG`: total bytes, bytes per row, data.
     graphics: HashMap<String, (usize, usize, String)>,
     /// Values a recall format (`^XF`) gave `^FN` fields; they become the
@@ -225,11 +226,6 @@ impl State {
             }
             "CF" => {
                 let f = cmd.params.chars().next().filter(|c| *c != ',');
-                if f.and_then(|f| anoomark_zpl::builtin_font_size(f, n(1), n(2)))
-                    .is_some()
-                {
-                    self.fonts_mapped.extend(f.map(|c| c.to_ascii_uppercase()));
-                }
                 if f.is_some_and(|f| f != '0') || n(1).is_some() || n(2).is_some() {
                     let (h, w) = anoomark_zpl::font_cell(
                         f.unwrap_or('0'),
@@ -240,6 +236,10 @@ impl State {
                     self.default_h = h;
                     self.default_w = w;
                 }
+                if let Some(f) = f {
+                    self.default_font = f.to_ascii_uppercase();
+                }
+                self.font = self.default_font;
                 self.font_h = self.default_h;
                 self.font_w = self.default_w;
             }
@@ -252,14 +252,12 @@ impl State {
                     let mut c = cmd.params.chars();
                     (c.next().unwrap_or('0').to_ascii_uppercase(), c.next())
                 };
-                if anoomark_zpl::builtin_font_size(f, n(1), n(2)).is_some() {
-                    self.fonts_mapped.insert(f);
-                }
-                // Same cell as the preview draws, so a condensed or bitmap
-                // font keeps its line length as font 0.
+                // Same cell as the preview draws; a built-in font is kept
+                // (see `font` on the text element).
                 let (h, w) = anoomark_zpl::font_cell(f, n(1), n(2), (self.default_h, 0.0));
                 self.font_h = h;
                 self.font_w = w;
+                self.font = f;
                 self.orient = orient(o).unwrap_or(self.default_orient);
             }
             "BY" => {
@@ -744,14 +742,6 @@ impl State {
 
     fn into_import(mut self, name: &str) -> Import {
         self.check_gs1_label();
-        if !self.fonts_mapped.is_empty() {
-            let list: Vec<String> = self.fonts_mapped.iter().map(char::to_string).collect();
-            self.warnings.push(format!(
-                "printer font{} {} mapped to the scalable font 0 at the same height",
-                if list.len() > 1 { "s" } else { "" },
-                list.join(", ")
-            ));
-        }
         Import {
             template: Template {
                 name: name.to_string(),
@@ -871,6 +861,7 @@ impl State {
         let rotation = std::mem::replace(&mut self.orient, self.default_orient);
         let font_h = std::mem::replace(&mut self.font_h, self.default_h);
         let font_w = std::mem::replace(&mut self.font_w, self.default_w);
+        let font = std::mem::replace(&mut self.font, self.default_font);
         let block = self.block.take();
         let (x, mut y) = self.origin;
         let has_field = self.field.is_some();
@@ -886,6 +877,10 @@ impl State {
         let (x_mm, module_dots) = (self.mm(x), self.module);
         let el = match pending {
             Pending::None => {
+                // Rotated ^FT text turns about the baseline point, which a
+                // top-left position can't express for every content length:
+                // keep the baseline anchor. Unrotated text converts exactly.
+                let keep_baseline = self.baseline && rotation != 0;
                 if self.baseline && rotation == 0 {
                     y -= font_h;
                     if let Some(b) = &block {
@@ -912,6 +907,7 @@ impl State {
                     ),
                     b => (x_mm, b),
                 };
+                let builtin = anoomark_zpl::builtin_font_size(font, None, None).is_some();
                 Element::Text {
                     x_mm,
                     y_mm: self.mm(y.max(0.0)),
@@ -920,8 +916,10 @@ impl State {
                     rotation,
                     wrap: block,
                     reverse,
-                    font_width_mm: (font_w > 0.0 && (font_w - font_h).abs() > 0.5)
+                    font_width_mm: (font_w > 0.0 && (builtin || (font_w - font_h).abs() > 0.5))
                         .then(|| self.mm(font_w)),
+                    font: builtin.then(|| font.to_string()),
+                    baseline: keep_baseline,
                 }
             }
             Pending::Code128 { h, hr, gs1 } => {
@@ -1217,6 +1215,8 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         font_h: 9.0,
         default_h: 9.0,
         font_w: 0.0,
+        font: '0',
+        default_font: '0',
         default_w: 0.0,
         default_orient: 0,
         orient: 0,
@@ -1234,7 +1234,6 @@ pub fn import_zpl(zpl: &str, dpi: u32, name: &str) -> Import {
         label_reverse: false,
         right_justify: false,
         ratio: 3.0,
-        fonts_mapped: BTreeSet::new(),
         graphics: HashMap::new(),
         fn_defaults: HashMap::new(),
     };

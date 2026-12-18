@@ -95,11 +95,9 @@ macro_rules! fixture {
     };
 }
 
-const FONTS: &str = "mapped to the scalable font 0";
-
 #[test]
 fn d365_license_plate() {
-    let t = fixture!("d365-license-plate.zpl", &[FONTS]);
+    let t = fixture!("d365-license-plate.zpl", &[]);
     assert_eq!(t.elements.len(), 3, "setup-only format skipped");
 }
 
@@ -113,7 +111,7 @@ fn d365_wave_carton_sscc() {
 
 #[test]
 fn d365_container() {
-    fixture!("d365-container.zpl", &[FONTS]);
+    fixture!("d365-container.zpl", &[]);
 }
 
 #[test]
@@ -142,7 +140,7 @@ fn parcel_maxicode_pdf417() {
 
 #[test]
 fn aiag_b10_container() {
-    fixture!("aiag-b10-container.zpl", &[FONTS]);
+    fixture!("aiag-b10-container.zpl", &[]);
 }
 
 #[test]
@@ -163,7 +161,7 @@ fn ghs_drum_rotated() {
 
 #[test]
 fn stored_format_recall() {
-    let t = fixture!("stored-format-recall.zpl", &[FONTS, "^SN"]);
+    let t = fixture!("stored-format-recall.zpl", &["^SN"]);
     // ^FN fields become template fields, with the recalled values as defaults.
     let f: Vec<(&str, Option<&str>)> = t
         .fields

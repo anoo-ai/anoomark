@@ -11,22 +11,54 @@
 use anoomark_core::{import_zpl, Data};
 use anoomark_zpl::{render, Label, Shape};
 
-fn texts(l: &Label) -> Vec<String> {
-    let mut t: Vec<String> = l
+/// Each text on the label with the box it prints in (dots, rotation
+/// applied). Text that lies wholly off the label prints nowhere and is left
+/// out.
+fn texts(l: &Label) -> Vec<(f64, f64, f64, f64, String)> {
+    let mut t: Vec<_> = l
         .shapes
         .iter()
+        .map(|s| match s {
+            Shape::Paint { shape, .. } => &**shape,
+            s => s,
+        })
         .filter_map(|s| match s {
-            Shape::Text { text, .. } => Some(text.trim().to_string()),
-            Shape::Paint { shape, .. } => match &**shape {
-                Shape::Text { text, .. } => Some(text.trim().to_string()),
-                _ => None,
-            },
+            Shape::Text { text, .. } if !text.trim().is_empty() => {
+                let (x, y, w, h) = s.bounds();
+                let on_label = x + w > 0.0 && y + h > 0.0 && x < l.width && y < l.height;
+                on_label.then(|| (x, y, w, h, text.trim().to_string()))
+            }
             _ => None,
         })
-        .filter(|t| !t.is_empty())
         .collect();
-    t.sort();
+    t.sort_by(|a, b| {
+        a.4.cmp(&b.4)
+            .then(a.0.total_cmp(&b.0))
+            .then(a.1.total_cmp(&b.1))
+    });
     t
+}
+
+/// The same texts in the same places: within a dot, and the length of a
+/// line within 1% (a default character width that is not a whole number
+/// of dots compiles to the nearest whole dot).
+fn same_texts(name: &str, a: &Label, b: &Label) {
+    let (ta, tb) = (texts(a), texts(b));
+    assert_eq!(ta.len(), tb.len(), "{name}: number of texts");
+    for (p, q) in ta.iter().zip(&tb) {
+        let slack = |u: f64| 1.0 + u.abs() * 0.01;
+        let close = [
+            (p.0, q.0, slack(p.2.max(p.3))),
+            (p.1, q.1, slack(p.2.max(p.3))),
+        ]
+        .iter()
+        .chain(&[(p.2, q.2, slack(p.2)), (p.3, q.3, slack(p.3))])
+        .all(|(u, v, s)| (u - v).abs() <= *s);
+        assert!(
+            p.4 == q.4 && close,
+            "{name}: text moved: {p:?} became {q:?}"
+        );
+    }
 }
 
 fn round_trip(name: &str, allowed: &[&str]) {
@@ -59,10 +91,9 @@ fn round_trip(name: &str, allowed: &[&str]) {
         diff, 0,
         "{name}: {diff} dots differ after import and compile"
     );
-    assert_eq!(texts(&a), texts(&b), "{name}: text");
+    same_texts(name, &a, &b);
 }
 
-const FONTS: &str = "mapped to the scalable font 0";
 const GS1: &str = "do not form one GS1 message";
 
 #[test]
@@ -72,21 +103,21 @@ fn all_carrier_labels() {
         ("bstc", &[]),
         ("dbs", &["not valid GS1 data"]),
         ("dhlpaket", &[GS1]),
-        ("dhlparceluk", &[FONTS]),
-        ("dpdpl", &[FONTS]),
-        ("fedex", &[FONTS]),
+        ("dhlparceluk", &[]),
+        ("dpdpl", &[]),
+        ("fedex", &[]),
         ("glscz", &["left out: character '>' cannot be encoded"]),
         ("glsdk_return", &[]),
-        ("icapaket", &[FONTS]),
+        ("icapaket", &[]),
         ("pnldpd", &[]),
         ("pocztex", &[]),
-        ("porterbuddy", &[FONTS]),
+        ("porterbuddy", &[]),
         ("posten", &[]),
-        ("return_qrcode", &[FONTS]),
+        ("return_qrcode", &[]),
         ("swisspost", &[]),
         ("ups", &[]),
         ("ups_surepost", &[]),
-        ("usps", &[FONTS, GS1]),
+        ("usps", &[GS1]),
     ];
     let mut failures = Vec::new();
     for (name, allowed) in cases {
