@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 ANOO Intelligence, LLC
 
-use crate::{code128, ean, gf, parse, Command};
+use std::collections::HashMap;
+
+use crate::{code128, ean, gf, linear, maxicode, parse, pdf417, Command};
 
 /// A primitive in printer dots, origin top-left.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +35,35 @@ pub enum Shape {
         /// text, (x, y) is where the unrotated top-left corner ends up.
         rotation: u16,
     },
+    /// Filled ellipse ring inside the box (x, y, w, h) with border
+    /// thickness `t`; solid when `t` reaches the centre (`^GC`, `^GE`).
+    Ellipse {
+        /// Left.
+        x: f64,
+        /// Top.
+        y: f64,
+        /// Width.
+        w: f64,
+        /// Height.
+        h: f64,
+        /// Border thickness.
+        t: f64,
+    },
+    /// Filled polygon (`^GD` diagonal lines, rounded boxes, MaxiCode
+    /// hexagons). Rings are filled with the even-odd rule, so a ring inside
+    /// another makes a hole.
+    Polygon {
+        /// Closed rings of corner points.
+        rings: Vec<Vec<(f64, f64)>>,
+    },
+    /// A shape painted in white (`^GB…,W`), or reversed against what is
+    /// already printed (`^FR`, `^LRY`): black over white, white over black.
+    Paint {
+        /// How to paint.
+        paint: Paint,
+        /// The shape.
+        shape: Box<Shape>,
+    },
     /// Something we recognise but cannot draw faithfully yet.
     Placeholder {
         /// Left.
@@ -46,6 +77,15 @@ pub enum Shape {
         /// What it stands for.
         label: String,
     },
+}
+
+/// How a [`Shape::Paint`] shape is painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    /// White ink (clears what is under it).
+    White,
+    /// Field reverse: inverts what is under it.
+    Reverse,
 }
 
 /// A diagnostic tied to a command.
@@ -96,6 +136,26 @@ enum Pending {
         mag: f64,
         esc: char,
     },
+    /// Code 39 (`^B3`) or Interleaved 2 of 5 (`^B2`).
+    TwoWidth {
+        itf: bool,
+        check: bool,
+        h: f64,
+        hr: bool,
+        above: bool,
+    },
+    /// PDF417 (`^B7`): row height, security level, columns, rows, truncated.
+    Pdf417 {
+        row_h: Option<f64>,
+        security: u32,
+        cols: Option<u32>,
+        rows: Option<u32>,
+        truncate: bool,
+    },
+    /// MaxiCode (`^BD`) in the given mode.
+    MaxiCode {
+        mode: u8,
+    },
 }
 
 /// Field orientation: N (normal), R (90° clockwise), I (180°), B (270°).
@@ -137,10 +197,156 @@ const MAX_PREVIEW_GRAPHIC: usize = 2 * 1024 * 1024;
 /// Commands that affect printing (speed, darkness, media) but not layout.
 const NON_VISUAL: &[&str] = &[
     "XA", "XZ", "CI", "PQ", "PR", "MD", "MN", "MT", "MM", "PO", "PM", "JM", "FX", "CC", "CT", "JA",
-    "JB", "JZ", "SD", "~SD", "PA", "MU",
+    "JB", "JZ", "SD", "~SD", "PA", "MU", "LT", "LS", "JU", "TA", "JS", "CD", "SZ", "MF", "JT",
+    "ML", "PH", "PP", "CW", "JJ", "KD", "KL", "NC", "PF", "",
 ];
 
-/// Render the first label format (`^XA` … `^XZ`) in `zpl` at `dpi`.
+/// Commands from earlier formats in the same stream that still apply to a
+/// later one (printers keep these settings until changed).
+const PERSISTENT: &[&str] = &["PW", "LL", "LH", "LR", "CF", "BY", "FW"];
+
+/// Bitmap font sizes from the public ZPL II font matrix: base height,
+/// base width and inter-character gap, in dots.
+fn bitmap_font(f: char) -> Option<(f64, f64, f64)> {
+    Some(match f {
+        'A' => (9.0, 5.0, 1.0),
+        'B' => (11.0, 7.0, 2.0),
+        'C' | 'D' => (18.0, 10.0, 2.0),
+        'E' => (28.0, 15.0, 5.0),
+        'F' => (26.0, 13.0, 3.0),
+        'G' => (60.0, 40.0, 8.0),
+        'H' => (21.0, 13.0, 6.0),
+        _ => return None,
+    })
+}
+
+/// Fixed default sizes of the other built-in fonts (scalable on current
+/// printers): height and width.
+fn fixed_font(f: char) -> Option<(f64, f64)> {
+    Some(match f {
+        'P' => (20.0, 18.0),
+        'Q' => (28.0, 24.0),
+        'R' => (35.0, 31.0),
+        'S' => (40.0, 35.0),
+        'T' => (51.0, 42.0),
+        'U' => (61.0, 51.0),
+        'V' => (80.0, 71.0),
+        _ => return None,
+    })
+}
+
+/// Split a command stream into formats (`^XA` … `^XZ`). Commands outside
+/// any format (downloads such as `~DG`, printer setup) go to `outside`.
+fn formats(cmds: Vec<Command>) -> (Vec<Vec<Command>>, Vec<Command>) {
+    let mut out = Vec::new();
+    let mut outside = Vec::new();
+    let mut cur: Option<Vec<Command>> = None;
+    for cmd in cmds {
+        match (cmd.name.as_str(), cur.as_mut()) {
+            ("XA", _) => {
+                if let Some(f) = cur.take() {
+                    out.push(f);
+                }
+                cur = Some(Vec::new());
+            }
+            ("XZ", Some(_)) => out.extend(cur.take()),
+            (_, Some(f)) => f.push(cmd),
+            (_, None) => outside.push(cmd),
+        }
+    }
+    out.extend(cur);
+    (out, outside)
+}
+
+/// Normalise a stored object name: `R:LOGO.GRF` and `LOGO` are the same.
+fn object_name(raw: &str) -> String {
+    let raw = raw.trim();
+    let name = raw.split_once(':').map_or(raw, |(_, n)| n);
+    let name = name.split_once('.').map_or(name, |(n, _)| n);
+    name.trim().to_ascii_uppercase()
+}
+
+/// Leading field number of `^FN` params (`1"Prompt"` → 1).
+fn field_number(params: &str) -> Option<u32> {
+    let d: String = params
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    d.parse().ok()
+}
+
+/// Expand a recall format (`^XF`) into the stored format's commands, with
+/// `^FN` values taken from the recall's `^FNn^FD…^FS` groups.
+fn expand_recall(
+    format: Vec<Command>,
+    stored: &HashMap<String, Vec<Command>>,
+    values: &mut HashMap<u32, Command>,
+) -> (Vec<Command>, Vec<Command>) {
+    let mut out = Vec::new();
+    let mut missing = Vec::new();
+    let mut group: Vec<Command> = Vec::new();
+    for cmd in format {
+        let end = cmd.name == "FS";
+        group.push(cmd);
+        if !end {
+            continue;
+        }
+        let positioned = group.iter().any(|c| matches!(c.name.as_str(), "FO" | "FT"));
+        let fn_no = group
+            .iter()
+            .find(|c| c.name == "FN")
+            .and_then(|c| field_number(&c.params));
+        match (positioned, fn_no) {
+            (false, Some(n)) => {
+                if let Some(fd) = group
+                    .iter()
+                    .find(|c| matches!(c.name.as_str(), "FD" | "FV"))
+                {
+                    values.insert(n, fd.clone());
+                }
+                // Keep ^FH so the value decodes like it would on the printer.
+                if let Some(fh) = group.iter().find(|c| c.name == "FH") {
+                    values.insert(n + 1_000_000, fh.clone());
+                }
+            }
+            _ => {
+                for c in group.drain(..) {
+                    if c.name == "XF" {
+                        match stored.get(&object_name(&c.params)) {
+                            Some(cmds) => out.extend(cmds.iter().cloned()),
+                            None => missing.push(c),
+                        }
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        group.clear();
+    }
+    for c in group {
+        if c.name == "XF" {
+            match stored.get(&object_name(&c.params)) {
+                Some(cmds) => out.extend(cmds.iter().cloned()),
+                None => missing.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    (out, missing)
+}
+
+/// Render the first printable label format (`^XA` … `^XZ`) in `zpl` at
+/// `dpi`.
+///
+/// Files saved by label software often start with a setup-only format
+/// (media, darkness, `^JUS`) and download formats (`^DF`) or graphics
+/// (`~DG`) before the label itself. Those are not labels: the preview shows
+/// the first format that draws something, with stored formats recalled by
+/// `^XF` and graphics recalled by `^XG` filled in, and with page settings
+/// (`^PW`, `^LL`, `^LH`, …) from earlier formats still in effect.
 ///
 /// Label size comes from `^PW`/`^LL`; when absent the preview defaults to a
 /// 4×6 inch label, the most common shipping size.
@@ -172,15 +378,71 @@ pub fn render(zpl: &str, dpi: u32) -> Label {
         default_orient: Orient::N,
         orient: Orient::N,
         block: None,
+        font: '0',
+        default_font: '0',
+        graphics: HashMap::new(),
+        values: HashMap::new(),
+        label_reverse: false,
+        field_start: 0,
+        fn_set: false,
     };
-    let mut started = false;
-    for cmd in parse(zpl) {
-        match cmd.name.as_str() {
-            "XA" => started = true,
-            "XZ" if started => break,
-            _ => {}
+    let (formats, outside) = formats(parse(zpl));
+    let mut stored: HashMap<String, Vec<Command>> = HashMap::new();
+    let mut chosen = None;
+    let mut fallback = None;
+    let mut before: Vec<Command> = Vec::new();
+    for cmd in &outside {
+        st.collect_download(cmd);
+    }
+    for f in formats {
+        for cmd in &f {
+            st.collect_download(cmd);
         }
-        st.apply(&cmd);
+        if let Some(df) = f.iter().find(|c| c.name == "DF") {
+            let name = object_name(&df.params);
+            stored.insert(name, f.into_iter().filter(|c| c.name != "DF").collect());
+            continue;
+        }
+        let draws = f
+            .iter()
+            .any(|c| matches!(c.name.as_str(), "FS" | "XF" | "GB" | "GF" | "XG"));
+        if draws {
+            chosen = Some(f);
+            break;
+        }
+        if fallback.is_none() {
+            fallback = Some(f.clone());
+        }
+        before.extend(
+            f.into_iter()
+                .filter(|c| PERSISTENT.contains(&c.name.as_str())),
+        );
+    }
+    if chosen.is_none() {
+        // Nothing draws: show the first format, so its warnings are seen.
+        before.clear();
+        chosen = fallback;
+    }
+    for cmd in &before {
+        st.apply(cmd);
+    }
+    let Some(format) = chosen else {
+        return st.label;
+    };
+    let cmds = if format.iter().any(|c| c.name == "XF") {
+        let (cmds, missing) = expand_recall(format, &stored, &mut st.values);
+        for m in &missing {
+            st.warn(
+                m,
+                "recalled format was not downloaded in this file; not previewed",
+            );
+        }
+        cmds
+    } else {
+        format
+    };
+    for cmd in &cmds {
+        st.apply(cmd);
     }
     st.label
 }
@@ -205,6 +467,20 @@ struct State {
     default_orient: Orient,
     orient: Orient,
     block: Option<Block>,
+    /// Current font name (`^A`), and the `^CF` default.
+    font: char,
+    default_font: char,
+    /// Graphics downloaded with `~DG`: total bytes, bytes per row, data.
+    graphics: HashMap<String, (usize, usize, String)>,
+    /// `^FN` values from a recall format (`^FD` command by field number;
+    /// key + 1 000 000 holds the group's `^FH`).
+    values: HashMap<u32, Command>,
+    /// `^LRY`: every field is printed reversed.
+    label_reverse: bool,
+    /// First shape of the current field, for `^FR`.
+    field_start: usize,
+    /// The current field's data came from a recall `^FN` value.
+    fn_set: bool,
 }
 
 /// A `^FB` field block: text wrapped to a width over at most `lines` lines.
@@ -306,25 +582,40 @@ impl State {
                     n(1).unwrap_or(0.0) + self.home.1,
                 );
                 self.baseline = cmd.name == "FT";
+                self.field_start = self.label.shapes.len();
             }
             "CF" => {
-                let a = cmd.args();
-                if let Some(h) = n(1) {
+                // ^CFf,h,w: default font and size.
+                let f = cmd
+                    .params
+                    .chars()
+                    .next()
+                    .filter(|c| *c != ',')
+                    .map_or(self.default_font, |c| c.to_ascii_uppercase());
+                if f != self.default_font || n(1).is_some() || n(2).is_some() {
+                    let (h, w) = self.font_size(f, n(1), n(2), (self.default_h, self.default_w));
                     self.default_h = h;
-                    self.default_w = n(2).unwrap_or(0.0);
+                    self.default_w = w;
                 }
-                if a.first().is_some_and(|f| !f.is_empty() && *f != "0") {
-                    self.warn(cmd, "only scalable font 0 is approximated in previews");
-                }
+                self.default_font = f;
+                self.font = f;
                 self.font_h = self.default_h;
                 self.font_w = self.default_w;
             }
-            "A" => {
-                // ^A<font><orientation>,h,w
-                self.font_h = n(1).unwrap_or(self.default_h);
-                self.font_w = n(2).unwrap_or(0.0);
-                self.orient =
-                    Orient::parse(cmd.params.chars().nth(1)).unwrap_or(self.default_orient);
+            "A" | "A@" => {
+                // ^A<font><orientation>,h,w — or ^A@<o>,h,w,<font file>,
+                // a downloaded font, previewed like font 0.
+                let (f, o) = if cmd.name == "A@" {
+                    ('0', cmd.params.chars().next())
+                } else {
+                    let mut c = cmd.params.chars();
+                    (c.next().unwrap_or('0').to_ascii_uppercase(), c.next())
+                };
+                self.font = f;
+                let (h, w) = self.font_size(f, n(1), n(2), (self.default_h, 0.0));
+                self.font_h = h;
+                self.font_w = w;
+                self.orient = Orient::parse(o).unwrap_or(self.default_orient);
             }
             "BY" => {
                 self.module = n(0).unwrap_or(self.module).clamp(1.0, 10.0);
@@ -355,6 +646,52 @@ impl State {
                     hr: a.get(2).is_none_or(|v| *v != "N"),
                 };
             }
+            "B3" => {
+                // ^B3o,e,h,f,g: Code 39 with optional mod-43 check.
+                let a = cmd.args();
+                self.set_orient(a.first());
+                self.pending = Pending::TwoWidth {
+                    itf: false,
+                    check: a.get(1).is_some_and(|v| *v == "Y"),
+                    h: n(2).unwrap_or(self.bar_h),
+                    hr: a.get(3).is_none_or(|v| *v != "N"),
+                    above: a.get(4).is_some_and(|v| *v == "Y"),
+                };
+            }
+            "B2" => {
+                // ^B2o,h,f,g,e: Interleaved 2 of 5 (ITF-14 on cartons).
+                let a = cmd.args();
+                self.set_orient(a.first());
+                self.pending = Pending::TwoWidth {
+                    itf: true,
+                    check: a.get(4).is_some_and(|v| *v == "Y"),
+                    h: n(1).unwrap_or(self.bar_h),
+                    hr: a.get(2).is_none_or(|v| *v != "N"),
+                    above: a.get(3).is_some_and(|v| *v == "Y"),
+                };
+            }
+            "B7" => {
+                // ^B7o,h,s,c,r,t: PDF417.
+                let a = cmd.args();
+                self.set_orient(a.first());
+                let count = |i: usize| n(i).filter(|v| *v >= 1.0).map(|v| v as u32);
+                self.pending = Pending::Pdf417 {
+                    row_h: n(1).filter(|v| *v >= 1.0),
+                    security: n(2).unwrap_or(0.0).clamp(0.0, 8.0) as u32,
+                    cols: count(3).map(|c| c.min(30)),
+                    rows: count(4).map(|r| r.clamp(3, 90)),
+                    truncate: a.get(5).is_some_and(|v| *v == "Y"),
+                };
+            }
+            "BD" => {
+                // ^BDm,n,t: MaxiCode; mode 2 by default.
+                self.pending = Pending::MaxiCode {
+                    mode: n(0).map_or(2, |m| m as u8),
+                };
+                if n(2).is_some_and(|t| t > 1.0) {
+                    self.warn(cmd, "structured append is previewed as a single symbol");
+                }
+            }
             "BQ" => {
                 self.pending = Pending::Qr {
                     mag: n(2).unwrap_or(2.0),
@@ -379,15 +716,71 @@ impl State {
             }
             "FH" => self.hex = Some(cmd.params.chars().next().unwrap_or('_')),
             "FR" => self.reverse = true,
-            "FD" | "FV" => self.data = Some(self.decode(&cmd.params)),
+            "FD" | "FV" if !self.fn_set => self.data = Some(self.decode(&cmd.params)),
+            "FD" | "FV" => {}
+            "SN" => {
+                // Serialised field: the preview shows the starting value.
+                let start = cmd.params.split(',').next().unwrap_or("");
+                self.data = Some(self.decode(start));
+            }
+            "FN" => {
+                let n = field_number(&cmd.params);
+                if let Some(fd) = n.and_then(|n| self.values.get(&n)).cloned() {
+                    let key = n.unwrap_or(0) + 1_000_000;
+                    if let Some(fh) = self.values.get(&key) {
+                        self.hex = Some(fh.params.chars().next().unwrap_or('_'));
+                    }
+                    self.data = Some(self.decode(&fd.params));
+                    self.fn_set = true;
+                }
+            }
+            "LR" => self.label_reverse = cmd.params.trim().eq_ignore_ascii_case("Y"),
             "GB" => {
+                let start = self.label.shapes.len();
                 let t = n(2).unwrap_or(1.0).max(1.0);
                 let w = n(0).unwrap_or(t).max(t);
                 let h = n(1).unwrap_or(t).max(t);
-                self.draw_box(w, h, t);
-                if n(4).is_some_and(|r| r > 0.0) {
-                    self.warn(cmd, "rounded corners are drawn square in previews");
+                let r = n(4).unwrap_or(0.0).clamp(0.0, 8.0);
+                if r > 0.0 {
+                    self.rounded_box(w, h, t, r);
+                } else {
+                    self.draw_box(w, h, t);
                 }
+                self.color(cmd, start, 3);
+            }
+            "GC" | "GE" => {
+                // ^GCd,t,c (circle) and ^GEw,h,t,c (ellipse).
+                let start = self.label.shapes.len();
+                let (w, h, ti) = if cmd.name == "GC" {
+                    let d = n(0).unwrap_or(3.0).max(3.0);
+                    (d, d, 1)
+                } else {
+                    let t = n(2).unwrap_or(1.0).max(1.0);
+                    (n(0).unwrap_or(t).max(3.0), n(1).unwrap_or(t).max(3.0), 2)
+                };
+                let t = n(ti).unwrap_or(1.0).max(1.0);
+                let (x, y) = self.origin;
+                self.push(Shape::Ellipse { x, y, w, h, t });
+                self.color(cmd, start, ti + 1);
+            }
+            "GD" => {
+                // ^GDw,h,t,c,o: diagonal line; o = R leans right (/), L left (\).
+                let start = self.label.shapes.len();
+                let t = n(2).unwrap_or(1.0).max(1.0);
+                let w = n(0).unwrap_or(t).max(t);
+                let h = n(1).unwrap_or(t).max(t);
+                let (x, y) = self.origin;
+                let left = cmd
+                    .args()
+                    .get(4)
+                    .is_some_and(|o| o.eq_ignore_ascii_case("L") || *o == "\\");
+                let ring = if left {
+                    vec![(x, y), (x + t, y), (x + w, y + h), (x + w - t, y + h)]
+                } else {
+                    vec![(x + w - t, y), (x + w, y), (x + t, y + h), (x, y + h)]
+                };
+                self.push(Shape::Polygon { rings: vec![ring] });
+                self.color(cmd, start, 3);
             }
             "FS" => self.finish_field(cmd),
             name if NON_VISUAL.contains(&name) => {}
@@ -409,7 +802,10 @@ impl State {
             }
             "TB" => self.warn(cmd, "text blocks are previewed as a single line"),
             "GF" => self.graphic_field(cmd),
-            "XG" | "IM" => self.warn(cmd, "stored graphics are not previewed yet"),
+            "XG" | "IM" => self.stored_graphic(cmd),
+            // Downloads were collected before rendering.
+            "DG" | "DF" | "XF" => {}
+            "DY" => self.warn(cmd, "downloaded objects (~DY) are not previewed"),
             _ => self.warn(cmd, "command not supported by the previewer yet"),
         }
     }
@@ -443,9 +839,13 @@ impl State {
     }
 
     fn rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        self.push(Shape::Rect { x, y, w, h });
+    }
+
+    fn push(&mut self, shape: Shape) {
         // Untrusted ZPL must not make the preview unbounded.
         if self.label.shapes.len() < MAX_SHAPES {
-            self.label.shapes.push(Shape::Rect { x, y, w, h });
+            self.label.shapes.push(shape);
         } else if !self.truncated {
             self.truncated = true;
             self.label.warnings.push(Warning {
@@ -453,6 +853,127 @@ impl State {
                 command: "preview".into(),
                 message: format!("preview stopped after {MAX_SHAPES} shapes"),
             });
+        }
+    }
+
+    /// Apply a graphic's line colour argument (`B` black, `W` white).
+    fn color(&mut self, cmd: &Command, start: usize, arg: usize) {
+        if cmd
+            .args()
+            .get(arg)
+            .is_some_and(|c| c.eq_ignore_ascii_case("W"))
+        {
+            self.paint(start, Paint::White);
+        }
+    }
+
+    /// Wrap the shapes from `start` on in `paint`.
+    fn paint(&mut self, start: usize, paint: Paint) {
+        let start = start.min(self.label.shapes.len());
+        for s in &mut self.label.shapes[start..] {
+            if matches!(
+                s,
+                Shape::Paint {
+                    paint: Paint::White,
+                    ..
+                }
+            ) && paint == Paint::Reverse
+            {
+                continue;
+            }
+            let inner = std::mem::replace(s, Shape::Polygon { rings: Vec::new() });
+            *s = Shape::Paint {
+                paint,
+                shape: Box::new(inner),
+            };
+        }
+    }
+
+    /// A box with rounded corners (`^GB…,r`; r = 1–8 eighths of half the
+    /// shorter side), drawn as an outline polygon with a hole.
+    fn rounded_box(&mut self, w: f64, h: f64, t: f64, r: f64) {
+        let (x, y) = self.origin;
+        let rad = w.min(h) / 2.0 * r / 8.0;
+        let mut rings = vec![rounded_ring(x, y, w, h, rad)];
+        if t * 2.0 < w && t * 2.0 < h {
+            rings.push(rounded_ring(
+                x + t,
+                y + t,
+                w - 2.0 * t,
+                h - 2.0 * t,
+                (rad - t).max(0.0),
+            ));
+        }
+        self.push(Shape::Polygon { rings });
+    }
+
+    /// Size of font `f` for a requested height and width: bitmap fonts
+    /// scale by whole multiples of their base size, others as given.
+    /// The width returned is the one [`char_width`] expects.
+    fn font_size(&self, f: char, h: Option<f64>, w: Option<f64>, dflt: (f64, f64)) -> (f64, f64) {
+        if let Some((bh, bw, gap)) = bitmap_font(f) {
+            let mh = h.map_or(1.0, |h| (h / bh).round().clamp(1.0, 10.0));
+            let mw = w.map_or(mh, |w| (w / bw).round().clamp(1.0, 10.0));
+            return (bh * mh, (bw + gap) * mw / 0.6);
+        }
+        if let Some((fh, fw)) = fixed_font(f) {
+            return (
+                h.unwrap_or(fh),
+                w.unwrap_or(if h.is_some() { 0.0 } else { fw }),
+            );
+        }
+        (h.unwrap_or(dflt.0), w.unwrap_or(dflt.1))
+    }
+
+    /// Remember a graphic downloaded with `~DGd:name,t,w,data`.
+    fn collect_download(&mut self, cmd: &Command) {
+        if cmd.name != "DG" {
+            return;
+        }
+        let mut parts = cmd.params.splitn(4, ',');
+        let name = object_name(parts.next().unwrap_or(""));
+        let total = parts.next().and_then(|v| v.trim().parse().ok());
+        let per_row = parts.next().and_then(|v| v.trim().parse().ok());
+        let data = parts.next().unwrap_or("").to_string();
+        match (total, per_row) {
+            (Some(t), Some(w)) if !name.is_empty() => {
+                // Bound memory held for untrusted downloads.
+                if self.graphics.len() < 64 && data.len() <= 4 * MAX_PREVIEW_GRAPHIC {
+                    self.graphics.insert(name, (t, w, data));
+                }
+            }
+            _ => self.warn(cmd, "graphic download is missing its name or byte counts"),
+        }
+    }
+
+    /// `^XGd:name,mx,my` / `^IMd:name`: draw a downloaded graphic.
+    fn stored_graphic(&mut self, cmd: &Command) {
+        let a = cmd.args();
+        let name = object_name(a.first().copied().unwrap_or(""));
+        let mag = |i: usize| {
+            cmd.num(i)
+                .filter(|_| cmd.name == "XG")
+                .unwrap_or(1.0)
+                .clamp(1.0, 10.0)
+        };
+        let (mx, my) = (mag(1), mag(2));
+        let Some((total, per_row, data)) = self.graphics.get(&name).cloned() else {
+            self.warn(
+                cmd,
+                format!("graphic {name} was not downloaded in this file (stored on the printer); not previewed"),
+            );
+            return;
+        };
+        match gf::decode_graphic_field(total, per_row, &data) {
+            Ok(bm) if bm.data.len() <= MAX_PREVIEW_GRAPHIC => {
+                let (x, y) = self.origin;
+                let width = bm.bytes_per_row * 8;
+                self.bitmap_xy(x, y, (mx, my), width, bm.rows, |c, r| {
+                    bm.data[r * bm.bytes_per_row + c / 8] & (0x80 >> (c % 8)) != 0
+                });
+            }
+            Ok(_) => self.warn(cmd, "graphic larger than 2 MiB is not previewed"),
+            Err(e) => self.warn(cmd, format!("cannot decode graphic {name}: {e}")),
         }
     }
 
@@ -478,9 +999,6 @@ impl State {
         let baseline = self.baseline && orient == Orient::N;
         if self.baseline && orient != Orient::N && data.is_some() {
             self.warn(cmd, "rotated ^FT fields are positioned approximately");
-        }
-        if self.reverse {
-            self.warn(cmd, "field reverse (^FR) is not previewed");
         }
         match (pending, data) {
             (_, None) => {}
@@ -595,10 +1113,64 @@ impl State {
             (Pending::DataMatrix { mag, esc }, Some(text)) => {
                 self.data_matrix(cmd, x, y, mag.clamp(1.0, 40.0), esc, &text)
             }
+            (
+                Pending::TwoWidth {
+                    itf,
+                    check,
+                    h,
+                    hr,
+                    above,
+                },
+                Some(text),
+            ) => {
+                if baseline {
+                    y -= h;
+                }
+                let sym = if itf {
+                    linear::itf(text.trim(), check)
+                } else {
+                    linear::code39(&text, check)
+                };
+                match sym {
+                    Ok(sym) => self.two_width(x, y, h, hr, above, &sym),
+                    Err(e) => self.warn(
+                        cmd,
+                        format!(
+                            "cannot encode {} data: {e}",
+                            if itf { "Interleaved 2 of 5" } else { "Code 39" }
+                        ),
+                    ),
+                }
+            }
+            (
+                Pending::Pdf417 {
+                    row_h,
+                    security,
+                    cols,
+                    rows,
+                    truncate,
+                },
+                Some(text),
+            ) => {
+                let row_h = row_h.map_or(3.0 * self.module, |h| h * self.module);
+                if baseline {
+                    // ^FT sets the lower-left corner; the height is only
+                    // known after encoding.
+                    self.warn(cmd, "PDF417 with ^FT is positioned from the top");
+                }
+                self.pdf417(cmd, x, y, row_h, security, cols, rows, truncate, &text);
+            }
+            (Pending::MaxiCode { mode }, Some(text)) => self.maxicode(cmd, x, y, mode, &text),
         }
         if orient != Orient::N {
             rotate_shapes(&mut self.label.shapes[start..], self.origin, orient);
         }
+        if self.reverse || self.label_reverse {
+            self.paint(self.field_start, Paint::Reverse);
+        }
+        self.field_start = self.label.shapes.len();
+        self.fn_set = false;
+        self.font = self.default_font;
         self.hex = None;
         self.reverse = false;
         self.block = None;
@@ -621,6 +1193,19 @@ impl State {
         rows: usize,
         dark: impl Fn(usize, usize) -> bool,
     ) {
+        self.bitmap_xy(x, y, (module, module), width, rows, dark);
+    }
+
+    /// [`Self::bitmap`] with separate horizontal and vertical module sizes.
+    fn bitmap_xy(
+        &mut self,
+        x: f64,
+        y: f64,
+        (mx, my): (f64, f64),
+        width: usize,
+        rows: usize,
+        dark: impl Fn(usize, usize) -> bool,
+    ) {
         for r in 0..rows {
             let mut c = 0;
             while c < width {
@@ -629,12 +1214,7 @@ impl State {
                     continue;
                 }
                 let run = (c..width).take_while(|&i| dark(i, r)).count();
-                self.rect(
-                    x + c as f64 * module,
-                    y + r as f64 * module,
-                    run as f64 * module,
-                    module,
-                );
+                self.rect(x + c as f64 * mx, y + r as f64 * my, run as f64 * mx, my);
                 c += run;
             }
         }
@@ -747,6 +1327,116 @@ impl State {
         }
     }
 
+    /// Human-readable line centred under (or above) a linear symbol.
+    fn interpretation(&mut self, x: f64, width: f64, y: f64, h: f64, above: bool, text: String) {
+        let th = (self.module * 9.0).max(10.0);
+        let ty = if above { y - th - 2.0 } else { y + h + 2.0 };
+        let cw = th * 0.55;
+        let tx = x + (width - cw * text.chars().count() as f64).max(0.0) / 2.0;
+        self.label.shapes.push(Shape::Text {
+            x: tx,
+            y: ty,
+            h: th,
+            w: 0.0,
+            text,
+            rotation: 0,
+        });
+    }
+
+    fn two_width(&mut self, x: f64, y: f64, h: f64, hr: bool, above: bool, sym: &linear::Symbol) {
+        let narrow = self.module;
+        let wide = self.module * self.ratio.clamp(2.0, 3.0);
+        let mut cx = x;
+        for (i, e) in sym.elements.iter().enumerate() {
+            let w = if *e == linear::Element::Wide {
+                wide
+            } else {
+                narrow
+            };
+            if i % 2 == 0 {
+                self.rect(cx, y, w, h);
+            }
+            cx += w;
+        }
+        if hr {
+            self.interpretation(x, cx - x, y, h, above, sym.text.clone());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pdf417(
+        &mut self,
+        cmd: &Command,
+        x: f64,
+        y: f64,
+        row_h: f64,
+        security: u32,
+        cols: Option<u32>,
+        rows: Option<u32>,
+        truncate: bool,
+        text: &str,
+    ) {
+        let sym = match pdf417::encode(
+            text.as_bytes(),
+            security,
+            cols.map(|c| c as usize),
+            rows.map(|r| r as usize),
+            truncate,
+        ) {
+            Ok(s) => s,
+            Err(e) => return self.warn(cmd, format!("cannot encode PDF417 data: {e}")),
+        };
+        let width = sym.rows.first().map_or(0, Vec::len);
+        let rows = sym.rows.len();
+        let m = self.module;
+        self.bitmap_xy(x, y, (m, row_h), width, rows, |c, r| sym.rows[r][c]);
+    }
+
+    /// MaxiCode: fixed 1.11 × 1.054 in symbol of hexagonal modules around
+    /// a bullseye.
+    fn maxicode(&mut self, cmd: &Command, x: f64, y: f64, mode: u8, text: &str) {
+        let grid = match maxicode::encode(mode, text) {
+            Ok(g) => g,
+            Err(e) => return self.warn(cmd, format!("cannot encode MaxiCode data: {e}")),
+        };
+        let pitch = 1.11 * f64::from(self.label.dpi) / 30.0;
+        let row = pitch * 3f64.sqrt() / 2.0;
+        // Pointed-top hexagon, a little smaller than its cell.
+        let r = pitch / 3f64.sqrt() * 0.92;
+        for (gy, cells) in grid.iter().enumerate() {
+            for (gx, dark) in cells.iter().enumerate() {
+                if !dark {
+                    continue;
+                }
+                let cx = x + (gx as f64 + 0.5 + (gy % 2) as f64 * 0.5) * pitch;
+                let cy = y + pitch / 3f64.sqrt() + gy as f64 * row;
+                let ring = (0..6)
+                    .map(|k| {
+                        let a = (90.0 + 60.0 * f64::from(k)).to_radians();
+                        (cx + r * a.cos(), cy + r * a.sin())
+                    })
+                    .collect();
+                self.push(Shape::Polygon { rings: vec![ring] });
+            }
+        }
+        // Bullseye: a dark centre and two dark rings.
+        let (bx, by) = (x + 15.5 * pitch, y + pitch / 3f64.sqrt() + 16.0 * row);
+        for (outer, inner) in [(0.8, 0.0), (2.45, 1.65), (4.1, 3.3)] {
+            let ro = outer * pitch;
+            self.push(Shape::Ellipse {
+                x: bx - ro,
+                y: by - ro,
+                w: 2.0 * ro,
+                h: 2.0 * ro,
+                t: if inner == 0.0 {
+                    ro
+                } else {
+                    (outer - inner) * pitch
+                },
+            });
+        }
+    }
+
     fn qr(&mut self, cmd: &Command, x: f64, y: f64, mag: f64, field: &str) {
         use qrcode::{EcLevel, QrCode};
         // Field data is "<ec><mode>,<data>", e.g. "QA,https://…".
@@ -816,6 +1506,26 @@ fn dm_escapes(field: &str, esc: char) -> (bool, Vec<u8>, Vec<String>) {
 
 /// Rotate shapes drawn unrotated at `origin` so the field's bounding box
 /// keeps its top-left corner at `origin`, as ZPL places rotated fields.
+/// Corner points of a rounded rectangle, each corner as an 8-step arc.
+fn rounded_ring(x: f64, y: f64, w: f64, h: f64, r: f64) -> Vec<(f64, f64)> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let mut pts = Vec::with_capacity(36);
+    // Corner centres clockwise from top-left, with their start angles.
+    let corners = [
+        (x + r, y + r, 180.0f64),
+        (x + w - r, y + r, 270.0),
+        (x + w - r, y + h - r, 0.0),
+        (x + r, y + h - r, 90.0),
+    ];
+    for (cx, cy, a0) in corners {
+        for k in 0..=8 {
+            let a = (a0 + 90.0 * f64::from(k) / 8.0).to_radians();
+            pts.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    pts
+}
+
 fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient) {
     let (ox, oy) = origin;
     // Bounding box of the unrotated field, relative to the origin.
@@ -825,6 +1535,12 @@ fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient) {
         bw = bw.max(x + w - ox);
         bh = bh.max(y + h - oy);
     }
+    for s in shapes.iter_mut() {
+        rotate_shape(s, (ox, oy), (bw, bh), o);
+    }
+}
+
+fn rotate_shape(s: &mut Shape, (ox, oy): (f64, f64), (bw, bh): (f64, f64), o: Orient) {
     let map = |x: f64, y: f64, w: f64, h: f64| -> (f64, f64, f64, f64) {
         let (lx, ly) = (x - ox, y - oy);
         let (nx, ny, nw, nh) = match o {
@@ -835,23 +1551,28 @@ fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient) {
         };
         (nx + ox, ny + oy, nw, nh)
     };
-    for s in shapes.iter_mut() {
-        match s {
-            Shape::Rect { x, y, w, h } | Shape::Placeholder { x, y, w, h, .. } => {
-                (*x, *y, *w, *h) = map(*x, *y, *w, *h);
+    // Where a point lands: the box corner mapping with zero size.
+    let point = |px: f64, py: f64| {
+        let (x, y, _, _) = map(px, py, 0.0, 0.0);
+        (x, y)
+    };
+    match s {
+        Shape::Rect { x, y, w, h } | Shape::Placeholder { x, y, w, h, .. } => {
+            (*x, *y, *w, *h) = map(*x, *y, *w, *h);
+        }
+        Shape::Ellipse { x, y, w, h, .. } => {
+            (*x, *y, *w, *h) = map(*x, *y, *w, *h);
+        }
+        Shape::Polygon { rings } => {
+            for p in rings.iter_mut().flatten() {
+                *p = point(p.0, p.1);
             }
-            Shape::Text { x, y, rotation, .. } => {
-                // The unrotated top-left corner, carried through the turn.
-                let (lx, ly) = (*x - ox, *y - oy);
-                let (ax, ay) = match o {
-                    Orient::N => (lx, ly),
-                    Orient::R => (bh - ly, lx),
-                    Orient::I => (bw - lx, bh - ly),
-                    Orient::B => (ly, bw - lx),
-                };
-                (*x, *y) = (ax + ox, ay + oy);
-                *rotation = o.degrees();
-            }
+        }
+        Shape::Paint { shape, .. } => rotate_shape(shape, (ox, oy), (bw, bh), o),
+        Shape::Text { x, y, rotation, .. } => {
+            // The unrotated top-left corner, carried through the turn.
+            (*x, *y) = point(*x, *y);
+            *rotation = o.degrees();
         }
     }
 }
@@ -859,7 +1580,20 @@ fn rotate_shapes(shapes: &mut [Shape], origin: (f64, f64), o: Orient) {
 /// Approximate unrotated extent (x, y, w, h) of a shape.
 fn extent(s: &Shape) -> (f64, f64, f64, f64) {
     match s {
-        Shape::Rect { x, y, w, h } | Shape::Placeholder { x, y, w, h, .. } => (*x, *y, *w, *h),
+        Shape::Rect { x, y, w, h }
+        | Shape::Placeholder { x, y, w, h, .. }
+        | Shape::Ellipse { x, y, w, h, .. } => (*x, *y, *w, *h),
+        Shape::Polygon { rings } => {
+            let pts = || rings.iter().flatten();
+            let (x0, y0) = pts().fold((f64::MAX, f64::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+            let (x1, y1) = pts().fold((f64::MIN, f64::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+            if x0 > x1 {
+                (0.0, 0.0, 0.0, 0.0)
+            } else {
+                (x0, y0, x1 - x0, y1 - y0)
+            }
+        }
+        Shape::Paint { shape, .. } => extent(shape),
         Shape::Text {
             x, y, h, w, text, ..
         } => (*x, *y, char_width(*h, *w) * text.chars().count() as f64, *h),

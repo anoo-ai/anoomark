@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Preview of real-world ZPL from other systems ([examples/real-world](examples/real-world)): ten labels (Dynamics 365 license plate, wave carton and container labels, GS1 logistic pallet, ITF-14 case, GS1 Data Matrix pharma, parcel label with MaxiCode and PDF417, AIAG B-10, GHS drum, stored format recall) preview with no warnings, and every barcode on them is read back with an independent decoder (rxing) in CI.
+- Preview: Code 39 (`^B3`), Interleaved 2 of 5 / ITF-14 (`^B2`), PDF417 (`^B7`, text/numeric/byte compaction, security 0–8, truncated) and MaxiCode modes 2, 3, 4 and 6 (`^BD`). New encoders `anoomark_zpl::linear`, `anoomark_zpl::pdf417` and `anoomark_zpl::maxicode`; the last two carry ZXing tables and are Apache-2.0 only (see NOTICE), so the crate license is now `(MIT OR Apache-2.0) AND Apache-2.0`. No new runtime dependencies.
+- Preview: circles and ellipses (`^GC`, `^GE`), diagonal lines (`^GD`), rounded and white boxes (`^GB…,W,r`), field reverse (`^FR`) and reverse label (`^LRY`), bitmap fonts A–H and P–V at their ZPL sizes and magnifications, downloaded fonts (`^A@`), stored graphics (`~DG` + `^XG`/`^IM`), stored formats (`^DF` + `^XF` with `^FN` values) and `^SN` serial fields.
+- Preview: files with several formats show the first one that draws something, so the setup-only format that label software and Dynamics 365 put first no longer gives an empty preview; page settings from earlier formats carry over.
+- `Label::rasterize` turns a preview into a 1-bit image at printer resolution (text excluded), for pixel checks and barcode verification. `Shape` gains `Ellipse`, `Polygon` and `Paint` (white and reversed shapes); the SVG draws reversed fields with difference blending, which is exact on a white label.
 - Templates: `wrap` on text (ZPL `^FB` field blocks) for addresses and descriptions; `anoomark import` keeps `^FB` blocks and the previewer wraps them.
 - Agent: `POST /v1/failover/takeover` (role `admin`) for a standby to take over from a stopped primary.
 

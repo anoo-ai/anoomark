@@ -20,6 +20,12 @@ Dictionary, Copyright (c) 2020-2021 BWIPP project, (c) 2020-2021 Zint Project,
 (c) 2021-2026 GS1 AISBL, licensed under the Apache License 2.0 and shipped
 unmodified.
 
+crates/anoomark-zpl/src/maxicode.rs and crates/anoomark-zpl/src/pdf417.rs
+contain the MaxiCode module placement table, MaxiCode primary-message bit
+positions and the PDF417 codeword pattern tables from ZXing (Copyright ZXing
+authors, via the rxing Rust port), licensed under the Apache License 2.0;
+those two files are under the Apache License 2.0 only.
+
 A commercial license is also available from ANOO Intelligence, LLC;
 see COMMERCIAL.md or contact geeta@anoo.ai.
 

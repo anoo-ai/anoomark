@@ -29,3 +29,5 @@ Ask in the pull request or email geeta@anoo.ai before writing the code. It is mu
 
 - The Code 128 encoder was written from the public symbology definition and its output was compared bar-for-bar with an independent MIT-licensed implementation (`python-barcode`) for a set of test strings. That library was used only as a test oracle and is not part of AnooMark.
 - QR encoding uses the MIT/Apache-licensed `qrcode` crate.
+- Code 39 and Interleaved 2 of 5 were written from ISO/IEC 16388 and ISO/IEC 16390 (GS1 General Specifications §5.3 for ITF-14). The PDF417 encoder (compaction, Reed-Solomon over GF(929), row indicators) was written from ISO/IEC 15438, with the codeword bar-pattern tables taken from Apache-2.0 ZXing/rxing. The MaxiCode encoder was written from the public ZPL II Programming Guide (`^BD` field data) and ISO/IEC 16023, with the module placement table and primary-message bit layout taken from the Apache-2.0 ZXing/rxing decoder. Both are attributed in NOTICE.
+- Every symbology the previewer draws is rasterised and decoded with rxing (Apache-2.0, a dev-dependency) in `crates/anoomark-zpl/tests/symbologies.rs` and `tests/real_world.rs`.
