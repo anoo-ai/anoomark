@@ -963,6 +963,9 @@ fn sample_value(f: &anoomark_core::FieldDef) -> String {
     if let Some(d) = f.default.as_deref().filter(|d| !d.is_empty()) {
         return d.to_string();
     }
+    if f.date.is_some() {
+        return "2027-12-31".to_string();
+    }
     let base = if f.numeric { "0123456789" } else { "SAMPLE" };
     match f.max_length {
         Some(n) if n > 0 => base.chars().take(n).collect(),

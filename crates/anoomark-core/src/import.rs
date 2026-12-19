@@ -802,6 +802,8 @@ impl State {
                     default: data,
                     max_length: None,
                     numeric: false,
+                    date: None,
+                    date_order: None,
                 });
             }
             return Some(format!("{{{{{name}}}}}"));
@@ -847,6 +849,8 @@ impl State {
                     default: None,
                     max_length: None,
                     numeric: false,
+                    date: None,
+                    date_order: None,
                 });
             }
             rest = &after[ident_len + 1..];

@@ -28,6 +28,8 @@ A template is a JSON file: label size in millimetres, the fields it expects, and
 | `default` | Value used when none is supplied |
 | `max_length` | Maximum characters |
 | `numeric` | Digits only |
+| `date` | The value is a date: print it as `yymmdd` (GS1 AIs 11 to 17), `yyyymmdd` or `iso` (`YYYY-MM-DD`), whatever form it arrives in. Accepted: `YYYY-MM-DD` (a time after it is ignored), `YYYYMMDD`, `YYMMDD`, and with `date_order`, dates with the year last. Two-digit years are 2000 to 2099. An impossible date (`2027-02-30`) is refused. |
+| `date_order` | `mdy` (`4/24/2027`, as Dynamics 365 sends dates for a US user) or `dmy` (`24/4/2027`, `24.04.2027`). Without it, a date with the year last is refused, since `4/5/2027` could be April or May. |
 
 ## Elements
 
