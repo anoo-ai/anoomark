@@ -74,6 +74,7 @@ dependencies = [
  "anoomark-core",
  "anoomark-d365",
  "anoomark-gs1",
+ "anoomark-uii",
  "anoomark-zpl",
  "anyhow",
  "base64 0.22.1",
@@ -111,6 +112,15 @@ dependencies = [
 name = "anoomark-gs1"
 version = "0.2.0"
 dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "anoomark-uii"
+version = "0.2.0"
+dependencies = [
+ "anoomark-gs1",
+ "anoomark-zpl",
  "thiserror",
 ]
 

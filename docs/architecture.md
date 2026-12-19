@@ -16,7 +16,8 @@
 | `anoomark-core` | M0 | Template model, binding, ZPL backend |
 | `anoomark-zpl` | M0 | ZPL parser, linter, SVG preview, Code 128 |
 | `anoomark-gs1` | preview | GS1 AIs from the GS1 Syntax Dictionary, element strings, Digital Link URIs |
-| `anoomark-cli` | M0 | compile, preview, lint, send, gs1 |
+| `anoomark-uii` | preview | MIL-STD-130 UIIs (constructs 1 and 2), ISO/IEC 15434 formats 05, 06, 12 |
+| `anoomark-cli` | M0 | compile, preview, lint, send, gs1, uii |
 | `anoomark-agent` | M1 preview | HTTP API, durable spool, in-order retry per printer, status |
 | `anoomark-d365` | M2 preview | D365 SCM external label service; SAP next |
 | Control plane | M3 | Template registry, approvals, fleet inventory, audit |

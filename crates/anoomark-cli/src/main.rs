@@ -133,6 +133,34 @@ enum Cmd {
         #[arg(long, default_value = "https://id.gs1.org")]
         base: String,
     },
+    /// Build or read a MIL-STD-130 Unique Item Identifier (UII).
+    ///
+    /// Read: pass a scanned mark, e.g.
+    /// `'[)><RS>06<GS>17V1HLD9<GS>1PABCDE<GS>S000001<RS><EOT>'`.
+    /// Build: pass `--cage` (or `--duns`, `--dodaac`), `--serial` and, for
+    /// construct 2, `--part`.
+    Uii {
+        /// A scanned ISO/IEC 15434 mark (`<RS>`, `<GS>`, `<EOT>` as text or real characters).
+        mark: Option<String>,
+        /// CAGE or NCAGE code (issuing agency D).
+        #[arg(long, conflicts_with_all = ["duns", "dodaac"])]
+        cage: Option<String>,
+        /// DUNS number (issuing agency UN).
+        #[arg(long, conflicts_with = "dodaac")]
+        duns: Option<String>,
+        /// DoDAAC (issuing agency LD).
+        #[arg(long)]
+        dodaac: Option<String>,
+        /// Original part, lot or batch number (construct 2).
+        #[arg(long)]
+        part: Option<String>,
+        /// Serial number.
+        #[arg(long)]
+        serial: Option<String>,
+        /// Module size in dots for the ZPL Data Matrix.
+        #[arg(long, default_value_t = 8)]
+        module: u8,
+    },
     /// Send ZPL to a network printer's raw port (usually 9100).
     Send {
         /// ZPL file, or `-` for stdin.
@@ -483,6 +511,66 @@ fn main() -> Result<()> {
             for (ai, check) in m.unchecked() {
                 println!("note: ({ai}) content check '{check}' not implemented, not verified");
             }
+        }
+        Cmd::Uii {
+            mark,
+            cage,
+            duns,
+            dodaac,
+            part,
+            serial,
+            module,
+        } => {
+            use anoomark_uii::{visible, Enterprise, Format, Mark, Uii};
+            let uii = if let Some(mark) = mark {
+                let m = Mark::parse(&mark)?;
+                for e in m.elements() {
+                    println!("  {:<5} {}", e.qualifier, e.value);
+                }
+                for e in m.unused() {
+                    println!(
+                        "note: {} is not part of the UII and was not checked",
+                        e.qualifier
+                    );
+                }
+                m.uii()?
+            } else {
+                let ent = match (cage, duns, dodaac) {
+                    (Some(c), _, _) => Enterprise::cage(&c)?,
+                    (_, Some(d), _) => Enterprise::duns(&d)?,
+                    (_, _, Some(d)) => Enterprise::dodaac(&d)?,
+                    _ => bail!("give a scanned mark, or --cage, --duns or --dodaac with --serial"),
+                };
+                let serial = serial.context("--serial is required to build a UII")?;
+                match part {
+                    Some(p) => Uii::construct2(ent, &p, &serial)?,
+                    None => Uii::construct1(ent, &serial)?,
+                }
+            };
+            println!("uii:            {uii}");
+            match uii.construct() {
+                Some(c) => println!(
+                    "construct:      {}",
+                    if c == anoomark_uii::Construct::One {
+                        1
+                    } else {
+                        2
+                    }
+                ),
+                None => println!("construct:      not stated in the mark"),
+            }
+            let formats: &[(&str, Format)] = if uii.iac() != anoomark_uii::Iac::Gs1 {
+                &[
+                    ("format 06:", Format::DataIdentifiers),
+                    ("format 12:", Format::TextElements),
+                ]
+            } else {
+                &[("format 05:", Format::Gs1)]
+            };
+            for (name, f) in formats {
+                println!("{name:<15} {}", visible(&uii.to_message(*f)));
+            }
+            println!("zpl:            {}", uii.to_zpl(formats[0].1, module));
         }
         Cmd::Send { zpl, printer } => {
             let body = read_input(&zpl)?;

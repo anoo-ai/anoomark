@@ -19,6 +19,7 @@ path = "src/main.rs"
 anoomark-core.workspace = true
 anoomark-zpl.workspace = true
 anoomark-gs1.workspace = true
+anoomark-uii.workspace = true
 anoomark-check.workspace = true
 anoomark-d365.workspace = true
 base64.workspace = true
