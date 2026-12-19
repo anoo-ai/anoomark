@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 anoomark-zpl = { path = "../crates/anoomark-zpl" }
 anoomark-gs1 = { path = "../crates/anoomark-gs1" }
+anoomark-uii = { path = "../crates/anoomark-uii" }
 anoomark-core = { path = "../crates/anoomark-core" }
 serde_json = "1"
 
@@ -50,6 +51,13 @@ bench = false
 [[bin]]
 name = "zpl_import"
 path = "fuzz_targets/zpl_import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uii_parse"
+path = "fuzz_targets/uii_parse.rs"
 test = false
 doc = false
 bench = false

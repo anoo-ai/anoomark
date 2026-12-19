@@ -9,7 +9,7 @@ AnooMark is started and maintained by **ANOO Intelligence, LLC**. The company ho
 That is a common starting point for open-source infrastructure, and it comes with commitments that hold whatever the company decides later:
 
 1. **What is open stays open.** Every release published under an open-source license stays available under that license. The [CLA](CLA.md) contains the same commitment for every contribution: it will always be available under an OSI-approved license.
-2. **Permissive libraries stay permissive.** The standards libraries (`anoomark-zpl`, `anoomark-gs1`, and those that follow) are licensed `MIT OR Apache-2.0`. We will not relicense them to anything more restrictive.
+2. **Permissive libraries stay permissive.** The standards libraries (`anoomark-zpl`, `anoomark-gs1`, `anoomark-uii`, and those that follow) are licensed `MIT OR Apache-2.0`. We will not relicense them to anything more restrictive.
 3. **Security fixes reach the open edition.** A security fix for code that is in the open-source edition is released there first or at the same time as in any commercial edition, never only in a commercial one.
 4. **Decisions in public.** Design decisions that affect users are recorded as architecture decision records in [docs/decisions/](docs/decisions/), and roadmap discussion happens in public issues.
 

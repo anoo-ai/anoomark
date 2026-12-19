@@ -12,7 +12,7 @@ and from commercial licenses and support.
 | Label engine: templates, compiler, preview, import of ZPL (`anoomark-core`, `anoomark-cli`) | AGPL-3.0 |
 | Edge agent: print queue, printer status, approvals, audit log, review page, alerts, fleet view, failover (`anoomark-agent`) | AGPL-3.0 |
 | Dynamics 365 connector (`anoomark-d365`) | AGPL-3.0 |
-| ZPL parser and renderer, preflight check, GS1 library (`anoomark-zpl`, `anoomark-check`, `anoomark-gs1`) | MIT OR Apache-2.0 |
+| ZPL parser and renderer, preflight check, GS1 and UII libraries (`anoomark-zpl`, `anoomark-check`, `anoomark-gs1`, `anoomark-uii`) | MIT OR Apache-2.0 |
 | AI tool interface (`anoomark mcp`) and the basic `label_engineer` prompt: one person, one label at a time, with their own AI assistant | AGPL-3.0 |
 
 Free means complete. You can run a plant on it with no license key, no

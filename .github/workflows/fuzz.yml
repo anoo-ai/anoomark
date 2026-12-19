@@ -9,6 +9,7 @@ on:
     paths:
       - crates/anoomark-zpl/**
       - crates/anoomark-gs1/**
+      - crates/anoomark-uii/**
       - crates/anoomark-core/**
       - fuzz/**
       - .github/workflows/fuzz.yml
@@ -26,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [zpl_render, zpl_import, code128, gs1_parse, template_compile]
+        target: [zpl_render, zpl_import, code128, gs1_parse, uii_parse, template_compile]
     env:
       SECONDS_TO_RUN: ${{ github.event_name == 'schedule' && 1800 || 120 }}
     steps:

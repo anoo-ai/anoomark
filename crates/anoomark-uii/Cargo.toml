@@ -1,0 +1,24 @@
+[package]
+name = "anoomark-uii"
+description = "MIL-STD-130 Unique Item Identifiers (UII): build construct 1 and 2 UIIs, write the ISO/IEC 15434 Data Matrix message (formats 05, 06, 12) and read scanned marks back to their UII."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["iuid", "uii", "mil-std-130", "datamatrix", "serialization"]
+categories = ["encoding", "parser-implementations"]
+include = ["src/**", "tests/**", "README.md", "LICENSE-*"]
+
+[dependencies]
+anoomark-gs1.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+anoomark-zpl.workspace = true
