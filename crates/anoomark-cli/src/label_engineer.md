@@ -33,7 +33,9 @@ Template JSON: `name`, `width_mm`, `height_mm`, `fields`, `elements`.
 
 - `fields`: one per piece of changing data, with `name`, and `required`,
   `numeric`, `max_length` and `default` where they apply. Use them in
-  content as `{{name}}`.
+  content as `{{name}}`. A date gets `"date": "yymmdd"` (GS1 AIs 11 to 17;
+  also `yyyymmdd`, `iso`), so the ERP can send its own date form; add
+  `"date_order": "mdy"` or `"dmy"` for dates like `4/24/2027`.
 - `elements`, positions in millimetres from the top-left corner:
   - `text`: `x_mm`, `y_mm`, `height_mm`, `content`; optional
     `font_width_mm`, `rotation`, `reverse`, and `wrap` (`width_mm`,

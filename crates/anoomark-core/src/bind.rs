@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Error, FieldDef, Result};
+use crate::{DateFormat, DateOrder, Error, FieldDef, Result};
 
 /// Field values supplied at print time.
 pub type Data = BTreeMap<String, String>;
@@ -52,9 +52,67 @@ pub fn bind(fields: &[FieldDef], data: &Data) -> Result<Data> {
                 expected: "numeric (0-9)",
             });
         }
+        let value = match f.date {
+            Some(fmt) if !value.is_empty() => {
+                let (y, m, d) = parse_date(&value, f.date_order).ok_or(Error::Invalid {
+                    field: f.name.clone(),
+                    expected: "a date: YYYY-MM-DD, YYYYMMDD, YYMMDD, or with `date_order` set, M/D/YYYY or D/M/YYYY",
+                })?;
+                match fmt {
+                    DateFormat::Yymmdd => format!("{:02}{m:02}{d:02}", y % 100),
+                    DateFormat::Yyyymmdd => format!("{y:04}{m:02}{d:02}"),
+                    DateFormat::Iso => format!("{y:04}-{m:02}-{d:02}"),
+                }
+            }
+            _ => value,
+        };
         resolved.insert(f.name.clone(), value);
     }
     Ok(resolved)
+}
+
+/// Read a date as ERPs send it. A time after the date (`T...` or a space)
+/// is ignored. Two-digit years are 2000 to 2099.
+fn parse_date(s: &str, order: Option<DateOrder>) -> Option<(u32, u32, u32)> {
+    let s = s.trim();
+    let s = s.split([' ', 'T']).next()?;
+    let num = |p: &str| -> Option<u32> {
+        (!p.is_empty() && p.len() <= 4 && p.chars().all(|c| c.is_ascii_digit()))
+            .then(|| p.parse().ok())
+            .flatten()
+    };
+    let (y, m, d) = if s.chars().all(|c| c.is_ascii_digit()) {
+        match s.len() {
+            6 => (2000 + num(&s[..2])?, num(&s[2..4])?, num(&s[4..])?),
+            8 => (num(&s[..4])?, num(&s[4..6])?, num(&s[6..])?),
+            _ => return None,
+        }
+    } else {
+        let parts: Vec<&str> = s.split(['-', '/', '.']).collect();
+        let [a, b, c] = parts[..] else { return None };
+        if a.len() == 4 {
+            (num(a)?, num(b)?, num(c)?)
+        } else {
+            let year = |p: &str| match p.len() {
+                4 => num(p),
+                2 => num(p).map(|y| 2000 + y),
+                _ => None,
+            };
+            match order? {
+                DateOrder::Mdy => (year(c)?, num(a)?, num(b)?),
+                DateOrder::Dmy => (year(c)?, num(b)?, num(a)?),
+            }
+        }
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (d >= 1 && d <= days).then_some((y, m, d))
 }
 
 /// Substitute `{{field}}` placeholders in `s` with resolved values.
@@ -89,6 +147,8 @@ mod tests {
             default: None,
             max_length: None,
             numeric: false,
+            date: None,
+            date_order: None,
         }
     }
 
@@ -118,6 +178,35 @@ mod tests {
         assert!(matches!(bind(&[f.clone()], &d), Err(Error::Invalid { .. })));
         d.insert("qty".into(), "1234".into());
         assert!(matches!(bind(&[f], &d), Err(Error::TooLong { .. })));
+    }
+
+    #[test]
+    fn dates_are_printed_in_the_declared_form() {
+        let mut f = field("exp");
+        f.date = Some(DateFormat::Yymmdd);
+        let one = |f: &FieldDef, v: &str| {
+            let mut d = Data::new();
+            d.insert("exp".into(), v.into());
+            bind(std::slice::from_ref(f), &d).map(|r| r["exp"].clone())
+        };
+        assert_eq!(one(&f, "2027-04-24").unwrap(), "270424");
+        assert_eq!(one(&f, "2027-04-24T00:00:00Z").unwrap(), "270424");
+        assert_eq!(one(&f, "20270424").unwrap(), "270424");
+        assert_eq!(one(&f, "270424").unwrap(), "270424");
+        // Ambiguous without an order.
+        assert!(one(&f, "4/5/2027").is_err());
+        f.date_order = Some(DateOrder::Mdy);
+        assert_eq!(one(&f, "4/24/2020 12:00:00 AM").unwrap(), "200424");
+        assert_eq!(one(&f, "4/5/2027").unwrap(), "270405");
+        f.date_order = Some(DateOrder::Dmy);
+        assert_eq!(one(&f, "4/5/2027").unwrap(), "270504");
+        assert_eq!(one(&f, "24.04.27").unwrap(), "270424");
+        assert!(one(&f, "31/02/2027").is_err());
+        assert!(one(&f, "29.02.2028").is_ok());
+        f.date = Some(DateFormat::Iso);
+        assert_eq!(one(&f, "24/4/2027").unwrap(), "2027-04-24");
+        f.date = Some(DateFormat::Yyyymmdd);
+        assert_eq!(one(&f, "270424").unwrap(), "20270424");
     }
 
     #[test]

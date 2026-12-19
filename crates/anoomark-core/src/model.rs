@@ -41,6 +41,37 @@ pub struct FieldDef {
     /// Restrict the value to ASCII digits (useful for GTINs, serials).
     #[serde(default)]
     pub numeric: bool,
+    /// Treat the value as a date and print it in this form, whatever form
+    /// the ERP sent it in (for example `yymmdd` for GS1 dates).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<DateFormat>,
+    /// How to read a date written with separators and the year last, such
+    /// as `4/24/2027`: month first (`mdy`) or day first (`dmy`). Without it
+    /// such a date is refused, because `4/5/2027` could be either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_order: Option<DateOrder>,
+}
+
+/// How a date field is printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DateFormat {
+    /// `YYMMDD`, as GS1 application identifiers 11 to 17 need.
+    Yymmdd,
+    /// `YYYYMMDD`.
+    Yyyymmdd,
+    /// `YYYY-MM-DD` (ISO 8601).
+    Iso,
+}
+
+/// Field order of a date written with separators and the year last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DateOrder {
+    /// Month, day, year: `4/24/2027` (United States).
+    Mdy,
+    /// Day, month, year: `24/4/2027` or `24.04.2027`.
+    Dmy,
 }
 
 /// Barcode symbologies supported by the template model.
