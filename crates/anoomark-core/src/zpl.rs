@@ -212,15 +212,29 @@ impl Template {
                     width_mm,
                     height_mm,
                     thickness_mm,
-                    direction,
                     white,
+                    ..
                 } => {
+                    use crate::model::Diagonal;
                     let t = d(*thickness_mm).max(1);
-                    let o = match direction {
-                        crate::model::Diagonal::Down => 'L',
-                        crate::model::Diagonal::Up => 'R',
-                    };
                     let c = if *white { 'W' } else { 'B' };
+                    // validate() refuses a diagonal with no direction.
+                    let direction = el.line_direction().unwrap_or(Diagonal::Down);
+                    let o = match direction {
+                        Diagonal::Down => 'L',
+                        Diagonal::Up => 'R',
+                        Diagonal::Horizontal | Diagonal::Vertical => {
+                            let (w, h) = if direction == Diagonal::Horizontal {
+                                (d(*width_mm).max(t), t)
+                            } else {
+                                (t, d(*height_mm).max(t))
+                            };
+                            let _ =
+                                write!(z, "^FO{},{}^GB{w},{h},{t},{c},0^FS", d(*x_mm), d(*y_mm));
+                            z.push('\n');
+                            continue;
+                        }
+                    };
                     let _ = write!(
                         z,
                         "^FO{},{}^GD{},{},{t},{c},{o}^FS",
@@ -466,6 +480,34 @@ mod tests {
             d.insert((*k).into(), (*v).into());
         }
         t.compile_zpl(&d, 203).unwrap()
+    }
+
+    #[test]
+    fn lines_straight_or_diagonal() {
+        // A straight rule needs no direction: it is drawn as a box.
+        let h = one_el(
+            r#"{"type":"line","x_mm":2,"y_mm":10,"width_mm":50,"height_mm":0,"thickness_mm":0.5}"#,
+            &[],
+        );
+        assert!(h.contains("^FO16,80^GB400,4,4,B,0^FS"), "{h}");
+        let v = one_el(
+            r#"{"type":"line","x_mm":2,"y_mm":10,"width_mm":0.2,"height_mm":20,"direction":"vertical"}"#,
+            &[],
+        );
+        assert!(v.contains("^GB2,160,2,B,0^FS"), "{v}");
+        let d = one_el(
+            r#"{"type":"line","x_mm":0,"y_mm":0,"width_mm":20,"height_mm":20,"direction":"up"}"#,
+            &[],
+        );
+        assert!(d.contains("^GD160,160,2,B,R^FS"), "{d}");
+        // A diagonal with no direction is refused with a clear message.
+        let t = Template::from_json(
+            r#"{"name":"t","width_mm":100,"height_mm":50,"fields":[],
+                "elements":[{"type":"line","x_mm":0,"y_mm":0,"width_mm":20,"height_mm":20}]}"#,
+        )
+        .unwrap();
+        let e = t.validate().unwrap_err().to_string();
+        assert!(e.contains("diagonal line needs `direction`"), "{e}");
     }
 
     #[test]

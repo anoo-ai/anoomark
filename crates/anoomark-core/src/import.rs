@@ -440,7 +440,7 @@ impl State {
                     width_mm: self.mm(n(0).unwrap_or(t).max(t)),
                     height_mm: self.mm(n(1).unwrap_or(t).max(t)),
                     thickness_mm: self.mm(t),
-                    direction: if left { Diagonal::Down } else { Diagonal::Up },
+                    direction: Some(if left { Diagonal::Down } else { Diagonal::Up }),
                     white: cmd
                         .args()
                         .get(3)

@@ -260,8 +260,8 @@ pub enum Element {
         #[serde(default = "default_thickness")]
         thickness_mm: f64,
     },
-    /// A diagonal line across the box (x, y, width, height), for example
-    /// the sides of a hazard diamond.
+    /// A line across the box (x, y, width, height): a diagonal, for
+    /// example the sides of a hazard diamond, or a straight rule.
     Line {
         /// Left edge.
         x_mm: f64,
@@ -274,8 +274,12 @@ pub enum Element {
         /// Horizontal line thickness.
         #[serde(default = "default_thickness")]
         thickness_mm: f64,
-        /// `down`: top-left to bottom-right; `up`: bottom-left to top-right.
-        direction: Diagonal,
+        /// `down`: top-left to bottom-right; `up`: bottom-left to top-right;
+        /// `horizontal` or `vertical`: a straight rule along the box's top
+        /// or left edge. Optional when the box is no taller (or no wider)
+        /// than the thickness: the line is then horizontal (or vertical).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<Diagonal>,
         /// Draw in white instead of black.
         #[serde(default, skip_serializing_if = "is_false")]
         white: bool,
@@ -359,7 +363,7 @@ pub enum Element {
     },
 }
 
-/// Direction of a diagonal [`Element::Line`].
+/// Direction of an [`Element::Line`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Diagonal {
@@ -367,6 +371,35 @@ pub enum Diagonal {
     Down,
     /// Bottom-left to top-right (`/`).
     Up,
+    /// A straight rule along the top of the box, its full width.
+    Horizontal,
+    /// A straight rule down the left of the box, its full height.
+    Vertical,
+}
+
+impl Element {
+    /// A line's direction: as given, or for a line no taller (no wider)
+    /// than its thickness, horizontal (vertical). None for a diagonal with
+    /// no direction, which [`Template::validate`] refuses.
+    pub fn line_direction(&self) -> Option<Diagonal> {
+        let Element::Line {
+            width_mm,
+            height_mm,
+            thickness_mm,
+            direction,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        direction.or(if *height_mm <= *thickness_mm {
+            Some(Diagonal::Horizontal)
+        } else if *width_mm <= *thickness_mm {
+            Some(Diagonal::Vertical)
+        } else {
+            None
+        })
+    }
 }
 
 fn is_false(v: &bool) -> bool {
@@ -452,6 +485,11 @@ impl Template {
                         "font `{f}` is not a built-in printer font: use A to H or P to V, or leave it out for font 0"
                     )));
                 }
+            }
+            if matches!(el, Element::Line { .. }) && el.line_direction().is_none() {
+                return Err(crate::Error::Template(
+                    "a diagonal line needs `direction`: `down` (top-left to bottom-right) or `up` (bottom-left to top-right); a straight rule is `horizontal` or `vertical`, or give it a height (width) no more than its thickness".into(),
+                ));
             }
             match el {
                 Element::Box { rounding, .. } if *rounding > 8 => {
