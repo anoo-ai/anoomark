@@ -2,8 +2,8 @@
 // Copyright (c) 2026 ANOO Intelligence, LLC
 
 //! Store-and-forward: every accepted job is written to disk before the API
-//! answers, and removed only after the printer has taken it. A crash or
-//! power cut loses nothing; the agent resumes the queue on restart.
+//! answers, and removed only after the printer has taken it. After a
+//! crash or power cut the agent resumes the queue on restart.
 
 use std::path::{Path, PathBuf};
 

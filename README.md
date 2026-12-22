@@ -12,7 +12,9 @@ Design a label once, keep it in Git, and print it the same way on any printer, f
 >
 > **Not accepting outside pull requests yet.** Issues, printer compatibility reports and feedback are very welcome. We will open up code contributions once our contributor agreement has been finalized.
 
-![Demo: simulated Dynamics 365 label requests printed by the AnooMark edge agent on an emulated printer, including a printer outage where no label is lost](docs/img/demo.gif)
+> **This demo uses an emulated printer and simulated requests.** No physical printer has been tested yet; see [printer test results](docs/printer-testing.md). A real printer can behave differently.
+
+![Demo: simulated Dynamics 365 label requests printed by the AnooMark edge agent on an emulated printer, including a printer outage; the waiting labels print afterwards](docs/img/demo.gif)
 
 *A real recorded run: D365 requests are simulated and the printer is emulated. The agent spools each job to disk and retries in order, so the label sent while the printer was offline still prints. Website and early access: [anoo.ai](https://anoo.ai).*
 
@@ -30,6 +32,17 @@ Warehouses and factories print millions of labels a day, yet labeling is still o
 - **Printing has to keep working when the network does not.** A label that cannot print stops a dock door.
 
 AnooMark treats labels like code: declarative templates, deterministic compilation, previews in CI, and a lightweight edge agent that sits next to the printers.
+
+## Before you rely on it
+
+AnooMark is pre-alpha software and comes with **no warranty**, to the extent the law allows ([LICENSE](LICENSE), sections 15 to 17). You do not have to accept anything to download or run it. Please do these four things first, because a wrong or missing label can stop a shipment or worse:
+
+1. **Print on your own printers** and scan the result. A preview is not a print.
+2. **Keep your current way of printing** until AnooMark has run beside it for a while.
+3. **Copy backups to another machine.** The agent makes one before each new version runs: [backup and restore](docs/backup-restore.md).
+4. **Do not use it yet** as the only control on labels where an error can hurt someone (medicines, medical devices, chemicals).
+
+More: [using AnooMark safely](docs/safe-use.md). Something went wrong? [SUPPORT.md](SUPPORT.md).
 
 ## Install
 
@@ -78,7 +91,7 @@ anoomark emulate --listen 127.0.0.1:9100 --out printed
 
 ### Edge agent and Dynamics 365
 
-The edge agent runs next to the printers. It accepts jobs over HTTP, writes each one to disk before acknowledging it, and prints in order with retries, so labels survive printer outages and restarts. Delivery is at least once: a label is never lost, but if the agent stops in the instant between the printer accepting a label and the agent recording it, that label prints again on restart, and the audit log says so. [What a job survives](docs/outages.md).
+The edge agent runs next to the printers. It accepts jobs over HTTP, writes each one to disk before acknowledging it, and prints in order with retries, so labels survive printer outages and restarts. Delivery is at least once: if the agent stops in the instant between the printer accepting a label and the agent recording it, that label prints again on restart, and the audit log says so. [What a job survives](docs/outages.md).
 
 ```bash
 ANOOMARK_SECRET=change-me anoomark-agent --config examples/agent.toml

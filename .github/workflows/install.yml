@@ -51,13 +51,30 @@ jobs:
       - name: Upgrade
         run: |
           set -eux
+          # As if another version wrote the data: it must be backed up first.
+          echo 0.0.0 | sudo tee /var/lib/anoomark/backups/last-version
+          echo '{}' | sudo -u anoomark tee /var/lib/anoomark/spool/failed/x.json
           sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.2-x86_64-unknown-linux-musl.tar.gz --sums dist/SHA256SUMS
           test "$(readlink /opt/anoomark/current)" = /opt/anoomark/0.0.2
           curl -fs http://127.0.0.1:8080/healthz
+          sudo sh -c 'test -s /var/lib/anoomark/backups/2*/manifest.json'
+      - name: Backup and restore run as root leave files the service can use
+        run: |
+          set -eux
+          agent="sudo /opt/anoomark/current/anoomark-agent -c /etc/anoomark/agent.toml"
+          $agent backup | tee /tmp/backup.out
+          b=$(sed -n 's/^backed up to //p' /tmp/backup.out)
+          sudo systemctl stop anoomark-agent
+          $agent restore "$b"
+          sudo systemctl start anoomark-agent
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8080/healthz
+          sudo find /var/lib/anoomark -name last-version -prune -o ! -user anoomark -print | tee /tmp/foreign
+          test ! -s /tmp/foreign
       - name: A broken upgrade is rolled back
         run: |
           set -eux
-          if sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.3-x86_64-unknown-linux-musl.tar.gz --sums dist/SHA256SUMS; then
+          if sudo bash scripts/install/install.sh --archive dist/anoomark-0.0.3-x86_64-unknown-linux-musl.tar.gz --sums dist/SHA256SUMS --wait 30; then
             echo "the broken upgrade was not detected"; exit 1
           fi
           test "$(readlink /opt/anoomark/current)" = /opt/anoomark/0.0.2
@@ -118,10 +135,24 @@ jobs:
           # check must still reach it locally.
           $toml = (Get-Content -Raw "$root\agent.toml") -replace 'listen\s*=\s*"[^"]+"', 'listen = "0.0.0.0:8080"'
           [IO.File]::WriteAllText("$root\agent.toml", $toml, (New-Object Text.UTF8Encoding $false))
+          # As if another version wrote the data: it must be backed up first.
+          Set-Content "$root\backups\last-version" '0.0.0' -NoNewline
+          Set-Content "$root\spool\failed\x.json" '{}'
           & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.2-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS
           if (-not (healthy)) { throw 'not running after upgrade' }
+          if (-not (Get-ChildItem "$root\backups\2*\manifest.json")) { throw 'no backup before the new version ran' }
+          Push-Location $root
+          $said = & .\anoomark-agent.exe -c agent.toml backup
+          if ($LASTEXITCODE -ne 0) { throw "backup failed: $said" }
+          $b = ($said | Select-String '^backed up to (.+)$').Matches[0].Groups[1].Value
+          Stop-Service AnooMarkAgent
+          & .\anoomark-agent.exe -c agent.toml restore $b
+          if ($LASTEXITCODE -ne 0) { throw 'restore failed' }
+          Start-Service AnooMarkAgent
+          Pop-Location
+          if (-not (healthy)) { throw 'not running after restore' }
           $rolledBack = $false
-          try { & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.3-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS } catch { $rolledBack = $_.Exception.Message -match 'rolled back' }
+          try { & .\scripts\install\install.ps1 -Archive dist\anoomark-0.0.3-x86_64-pc-windows-msvc.zip -Sums dist\SHA256SUMS -WaitSeconds 30 } catch { $rolledBack = $_.Exception.Message -match 'rolled back' }
           if (-not $rolledBack) { throw 'the broken upgrade was not rolled back' }
           if (-not (healthy)) { throw 'not running after rollback' }
           Write-Host 'install, upgrade and rollback OK'

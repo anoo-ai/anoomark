@@ -1,0 +1,78 @@
+{
+  "about": "What must be true before a release. scripts/release-requirements.py reads this; the release workflow refuses to draft a release while a requirement of its stage is not met. See docs/releasing.md.",
+  "requirements": [
+    {
+      "id": "backup-before-upgrade",
+      "stage": "release",
+      "met": true,
+      "what": "A new version backs up the site's data before it first opens it, and does not start if it cannot",
+      "evidence": [
+        {"file": "crates/anoomark-agent/src/backup.rs", "contains": "fn a_new_version_backs_up_once_before_it_starts"},
+        {"file": "scripts/recovery-drill.sh", "contains": "the new version made a backup first"}
+      ]
+    },
+    {
+      "id": "no-silent-overwrite",
+      "stage": "release",
+      "met": true,
+      "what": "Importing a label never replaces an existing template or the source label without being told to, and then keeps the old file",
+      "evidence": [{"file": "crates/anoomark-cli/src/main.rs", "contains": "fn an_edited_template_is_never_lost"}]
+    },
+    {
+      "id": "template-recovery",
+      "stage": "release",
+      "met": true,
+      "what": "A damaged or wrongly changed template can be brought back, and the audit log survives it",
+      "evidence": [
+        {"file": "crates/anoomark-agent/src/backup.rs", "contains": "fn a_damaged_template_is_recovered_and_the_audit_log_kept"},
+        {"file": "scripts/recovery-drill.sh", "contains": "a bad change was rolled back"}
+      ]
+    },
+    {
+      "id": "job-persistence",
+      "stage": "release",
+      "met": true,
+      "what": "Accepted print jobs outlive a crash and a printer outage",
+      "evidence": [
+        {"file": "crates/anoomark-agent/tests/agent.rs", "contains": "fn spooled_jobs_survive_restart"},
+        {"file": "crates/anoomark-agent/tests/agent.rs", "contains": "fn an_outage_longer_than_max_attempts_fails_nothing"},
+        {"file": "scripts/recovery-drill.sh", "contains": "waiting jobs are on disk after kill -9"}
+      ]
+    },
+    {
+      "id": "emulated-demo-warning",
+      "stage": "release",
+      "met": true,
+      "what": "Every demo we publish says that requests are simulated and the printer is emulated",
+      "evidence": [
+        {"file": "README.md", "contains": "No physical printer has been tested yet"},
+        {"file": "crates/anoomark-cli/src/main.rs", "contains": "EMULATED: no label is printed on paper"},
+        {"file": "docs/printer-testing.md", "contains": "## Results"}
+      ]
+    },
+    {
+      "id": "support-and-recall",
+      "stage": "release",
+      "met": true,
+      "what": "Users know where to report harm, and we know how to withdraw a bad release",
+      "evidence": [
+        {"file": "SUPPORT.md", "contains": "stopped printing"},
+        {"file": "docs/releasing.md", "contains": "## Withdrawing a bad release"}
+      ]
+    },
+    {
+      "id": "real-printer-test",
+      "stage": "release",
+      "met": false,
+      "what": "The printer test in docs/printer-testing.md passed on at least one physical printer, with the record in the repository",
+      "evidence": []
+    },
+    {
+      "id": "legal-review",
+      "stage": "production",
+      "met": false,
+      "what": "A lawyer reviewed the license choice, the commercial terms and the liability wording",
+      "evidence": []
+    }
+  ]
+}

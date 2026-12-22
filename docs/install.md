@@ -2,8 +2,8 @@
 
 One script per platform installs the agent as a service, and the same
 script upgrades it. Every download is checked against the release's
-`SHA256SUMS`, and an upgrade that does not come back healthy within 30
-seconds is rolled back to the previous version.
+`SHA256SUMS`, and an upgrade that does not come back healthy within two
+minutes is rolled back to the previous version.
 
 ## Linux and Raspberry Pi (systemd)
 
@@ -44,11 +44,30 @@ automatic start, restarts on failure). See also
 
 ## Upgrading
 
+The first time a new version starts, it backs up the config, templates,
+audit log and waiting jobs before it opens them, and does not start if that
+fails ([backup and restore](backup-restore.md)).
+
 Run the same script again (optionally with `--version` / `-Version`). It
 replaces only the binaries; your config, secret, spool, templates and audit
-log stay. If the new version does not answer `/healthz` within 30 seconds,
+log stay. If the new version does not answer `/healthz` within 120 seconds (`--wait`, `-WaitSeconds`),
 the previous binary is put back and restarted, and the script exits with an
 error. The two most recent versions are kept.
+
+## Checking where a download came from
+
+The checksums show that a file arrived intact. That the file was built from
+this repository by our release workflow, and not swapped later, is shown by
+its build provenance attestation:
+
+```sh
+gh attestation verify anoomark-X.Y.Z-<target>.tar.gz --repo anoo-ai/anoomark
+```
+
+Releases after 0.2.0 also contain `install.sh` and `install.ps1`, covered by
+the same checksums and attestation; use those instead of the ones on `main`
+when you need every step pinned. The Windows programs are not code-signed
+yet, so SmartScreen may warn about an unknown publisher.
 
 ## Offline sites
 

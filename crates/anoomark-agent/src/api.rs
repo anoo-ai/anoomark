@@ -344,7 +344,7 @@ table{{border-collapse:collapse;width:100%}} td,th{{text-align:left;padding:.45r
 <div class="ok">&#9679; online &middot; v{version}</div>
 <table><tr><th>Printer</th><th>State</th><th>Queued</th></tr>{rows}</table>
 <p>{n} printer(s), {queued} job(s) waiting.</p>
-<footer>Open-source label control plane by ANOO Intelligence, LLC &middot; <a href="https://github.com/anoo-ai/anoomark">github.com/anoo-ai/anoomark</a> &middot; API under /v1 (token required)</footer>
+<footer>Open-source label control plane by ANOO Intelligence, LLC &middot; <a href="https://github.com/anoo-ai/anoomark">github.com/anoo-ai/anoomark</a> &middot; <a href="https://github.com/anoo-ai/anoomark/blob/main/LICENSE">GNU AGPL v3</a>, no warranty &middot; API under /v1 (token required)</footer>
 </body></html>"#,
         version = env!("CARGO_PKG_VERSION"),
         n = printers.len(),

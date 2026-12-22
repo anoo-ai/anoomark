@@ -46,6 +46,28 @@ jobs:
       - run: cargo test --workspace --all-targets
       - run: cargo test --workspace --doc
 
+  recovery:
+    name: recovery drill + release requirements
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 scripts/release-requirements.py
+      - run: shellcheck scripts/recovery-drill.sh
+      - run: cargo build --locked -p anoomark-agent -p anoomark-cli
+      - name: Kill, upgrade, damage and restore an agent
+        run: ANOOMARK_BIN=target/debug bash scripts/recovery-drill.sh
+      - name: The same on data written by v0.2.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.0 -p '*x86_64-unknown-linux-musl.tar.gz' -O old.tar.gz || {
+            echo "::notice::v0.2.0 is no longer published; upgrade drill skipped"; exit 0; }
+          mkdir old
+          tar -xzf old.tar.gz -C old --strip-components=1
+          ANOOMARK_BIN=target/debug ANOOMARK_OLD_BIN=old bash scripts/recovery-drill.sh
+
   # Hosted macOS runners are often unavailable, which cancelled whole CI
   # runs. macOS is not a target edge platform, so it runs weekly and on
   # demand, and does not fail CI.

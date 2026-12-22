@@ -154,7 +154,9 @@ the file template, and you can delete the file.
 with `<version>.json` (the exact JSON submitted) and `<version>.meta.json`
 (state, author, reviewer, times, notes, SHA-256 of the JSON). The agent
 refuses to start if a version's JSON no longer matches its SHA-256. Do not
-edit these files; back the folder up with the audit log.
+edit these files. The agent backs them up before a new version runs, and
+`anoomark-agent backup` does it any time; to recover a damaged folder see
+[backup and restore](backup-restore.md).
 
 ## API
 

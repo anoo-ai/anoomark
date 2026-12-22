@@ -50,6 +50,7 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         auth_secret_file: None,
         audit_file: dir.join("audit.jsonl"),
         template_store: dir.join("template-store"),
+        backup_dir: dir.join("backups"),
         users: Vec::new(),
         site: "test".into(),
         alerts: Vec::new(),

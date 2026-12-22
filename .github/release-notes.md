@@ -2,6 +2,8 @@ AnooMark is an open-source label control plane for mixed printer fleets: design 
 
 **Status: pre-alpha.** APIs and the template format will change before 1.0.
 
+> **Before you rely on this:** it is pre-release software with no warranty, to the extent the law allows. Print test labels on your own printers and keep your current way of printing until you have. Demos use an emulated printer. [Using AnooMark safely](https://github.com/anoo-ai/anoomark/blob/main/docs/safe-use.md) · [Printer test results](https://github.com/anoo-ai/anoomark/blob/main/docs/printer-testing.md) · [If something goes wrong](https://github.com/anoo-ai/anoomark/blob/main/SUPPORT.md)
+
 ### Highlights
 - **Live Dynamics 365.** A free Dynamics 365 Supply Chain Management trial printed through the AnooMark agent using only D365's standard external label service setup: a ZPL layout and a variables layout from the browser, and a license plate label sent by D365 on its own during purchase-order receiving in the Warehouse Management mobile app. The printer was the AnooMark emulator; a physical Zebra run is next. Evidence and setup: [docs/poc/results.md](https://github.com/anoo-ai/anoomark/blob/main/docs/poc/results.md).
 - **Label governance.** Template versions with four-eyes approval, named users with roles, a tamper-evident audit log of every accepted, printed and failed label, and a review page that shows the draft next to the approved label.

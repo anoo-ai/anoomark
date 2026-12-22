@@ -17,7 +17,7 @@ On a Windows PC or VM next to the printers, run the agent as a service so it sta
    sc.exe start AnooMarkAgent
    ```
    The service starts automatically (delayed start) and restarts after 5 s, 30 s and 60 s if it fails. It logs to `anoomark-agent.log` next to `agent.toml`.
-5. To remove it: `anoomark-agent.exe service uninstall`. Queued jobs stay in the spool folder and print when the agent runs again.
+5. To remove it: `anoomark-agent.exe service uninstall`. Queued jobs, templates, the audit log and backups stay. Queued jobs stay in the spool folder and print when the agent runs again.
 
 Use `--name` on `install`, `uninstall` and in `sc.exe` to run more than one agent on a machine.
 

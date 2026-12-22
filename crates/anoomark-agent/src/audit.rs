@@ -380,6 +380,37 @@ impl AuditLog {
     }
 }
 
+/// Copy the log at `from`, as it stands now, to `to` with its head file, and
+/// check the copy. Safe while the agent appends. Refuses a log that does not
+/// verify or has lost records, so a backup never passes one off as good.
+/// A missing log is copied as nothing.
+pub fn copy_checked(from: &Path, to: &Path) -> Result<(), AuditError> {
+    if !from.exists() {
+        return Ok(());
+    }
+    // The head first: the log is written before it, so it cannot be behind.
+    let head = read_head(&head_path(from))?;
+    let len = fs::metadata(from)?.len();
+    let mut out = File::create(to)?;
+    io::copy(&mut File::open(from)?.take(len), &mut out)?;
+    out.sync_all()?;
+    drop(out);
+    // A record being written at this moment is cut off, as at start-up.
+    let (report, _) = scan_log(to, true, None)?;
+    if let Some((seq, _)) = head {
+        if seq > report.records {
+            return Err(AuditError::Corrupt {
+                line: report.records + 1,
+                reason: format!("log ends before record {seq}; records were removed"),
+            });
+        }
+    }
+    if report.records > 0 {
+        write_head(&head_path(to), report.records, &report.last_hash)?;
+    }
+    Ok(())
+}
+
 /// The file next to the log that holds the last record's seq and hash.
 pub fn head_path(log: &Path) -> PathBuf {
     let mut os = log.as_os_str().to_os_string();

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 [--version vX.Y.Z] [--archive path.tar.gz --sums path/SHA256SUMS] [--prefix /opt/anoomark] [--no-start]" >&2
+    echo "Usage: $0 [--version vX.Y.Z] [--archive path.tar.gz --sums path/SHA256SUMS] [--prefix /opt/anoomark] [--no-start] [--wait seconds]" >&2
     exit 1
 }
 
@@ -22,6 +22,8 @@ version=""
 archive_path=""
 sums_path=""
 no_start=0
+# The first start of a new version backs up the data, which takes time.
+wait_secs=120
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -39,6 +41,10 @@ while [ $# -gt 0 ]; do
             ;;
         --prefix)
             prefix="$2"
+            shift 2
+            ;;
+        --wait)
+            wait_secs="$2"
             shift 2
             ;;
         --no-start)
@@ -63,6 +69,16 @@ case "$prefix" in
         exit 1
         ;;
 esac
+
+cat <<'EOF'
+AnooMark is free software under the GNU AGPL v3 and comes with ABSOLUTELY
+NO WARRANTY, to the extent permitted by law. You do not have to accept the
+license to install or run it. It is pre-release software: before you rely on
+it, print test labels on your own printers and keep a way to print without it.
+  License:  https://github.com/anoo-ai/anoomark/blob/main/LICENSE
+  Safe use: https://github.com/anoo-ai/anoomark/blob/main/docs/safe-use.md
+
+EOF
 
 # Secrets and the config are created readable by root only, then opened up.
 umask 077
@@ -180,6 +196,12 @@ mkdir -p "$version_dir"
 chmod 0755 "$prefix" "$version_dir"
 cp "${extracted_folder}/anoomark" "${extracted_folder}/anoomark-agent" "${version_dir}/"
 chmod 0755 "${version_dir}/anoomark" "${version_dir}/anoomark-agent"
+for doc in LICENSE NOTICE; do
+    if [ -f "${extracted_folder}/${doc}" ]; then
+        cp "${extracted_folder}/${doc}" "${version_dir}/"
+        chmod 0644 "${version_dir}/${doc}"
+    fi
+done
 
 mkdir -p /etc/anoomark
 chgrp anoomark /etc/anoomark
@@ -203,6 +225,7 @@ listen = "127.0.0.1:8080"
 spool_dir = "/var/lib/anoomark/spool"
 template_store = "/var/lib/anoomark/template-store"
 audit_file = "/var/lib/anoomark/audit.jsonl"
+backup_dir = "/var/lib/anoomark/backups"
 auth_secret_file = "/etc/anoomark/secret.txt"
 
 # Example printer configuration:
@@ -267,7 +290,7 @@ if [ -e "${prefix}/current" ] || [ -L "${prefix}/current" ]; then
         systemctl restart anoomark-agent
 
         healthy=0
-        for _ in $(seq 1 30); do
+        for _ in $(seq 1 "$wait_secs"); do
             if command -v curl >/dev/null 2>&1; then
                 code=$(curl -s -o /dev/null -w '%{http_code}' "http://${listen_addr}/healthz" || true)
             else
@@ -317,4 +340,5 @@ echo ""
 echo "AnooMark Agent version ${version} installed successfully."
 echo "Configuration file: /etc/anoomark/agent.toml"
 echo "To view live logs: journalctl -u anoomark-agent -f"
+echo "Backups (one before each new version runs): /var/lib/anoomark/backups. Copy them to another machine."
 echo "Next step: Configure printers in /etc/anoomark/agent.toml and run: systemctl restart anoomark-agent"

@@ -17,6 +17,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/edge-footprint.sh
+      - scripts/release-requirements.py
+      - release/requirements.json
       - examples/d365/demo.sh
       - Cargo.lock
   workflow_dispatch:
@@ -36,7 +38,16 @@ env:
   ZIG_VERSION: "0.13.0"
 
 jobs:
+  # A version is not built at all while a release requirement is open.
+  requirements:
+    name: Release requirements
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/release-requirements.py "$RELEASE_TAG"
+
   linux:
+    needs: requirements
     name: ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -68,7 +79,7 @@ jobs:
           [ -n "$RELEASE_TAG" ] || name="anoomark-dev-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp target/${{ matrix.target }}/release/anoomark target/${{ matrix.target }}/release/anoomark-agent "dist/$name/"
-          cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md examples/agent.toml "dist/$name/"
+          cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md SUPPORT.md docs/safe-use.md docs/backup-restore.md examples/agent.toml "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           echo "dir=dist/$name" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -96,6 +107,7 @@ jobs:
           if-no-files-found: error
 
   native:
+    needs: requirements
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -124,7 +136,7 @@ jobs:
           mkdir -p "dist/$name"
           ext=""; [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
           cp target/${{ matrix.target }}/release/anoomark$ext target/${{ matrix.target }}/release/anoomark-agent$ext "dist/$name/"
-          cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md examples/agent.toml "dist/$name/"
+          cp LICENSE NOTICE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md SUPPORT.md docs/safe-use.md docs/backup-restore.md examples/agent.toml "dist/$name/"
           if [ -n "$ext" ]; then
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
           else
@@ -149,6 +161,7 @@ jobs:
           if-no-files-found: error
 
   sbom:
+    needs: requirements
     name: SBOM (CycloneDX)
     runs-on: ubuntu-latest
     steps:
@@ -175,7 +188,7 @@ jobs:
   release:
     name: Draft GitHub release
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '' && github.ref == 'refs/heads/main')
-    needs: [linux, native, sbom]
+    needs: [requirements, linux, native, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -187,6 +200,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Install scripts
+        # Shipped with the release, so that the checksums and the provenance
+        # attestation cover the script that installs it too.
+        run: cp scripts/install/install.sh scripts/install/install.ps1 dist/
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Build provenance attestation
