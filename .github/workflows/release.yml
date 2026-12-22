@@ -100,7 +100,7 @@ jobs:
             bash scripts/edge-footprint.sh "$bin" 300 | tee footprint.txt
           fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat footprint.txt >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pkg.outputs.name }}
           path: dist/*.tar.gz
@@ -152,7 +152,7 @@ jobs:
             -d examples/templates/product-serial-4x2.data.json -o label.zpl
           diff --strip-trailing-cr label.zpl examples/product-serial-4x2.zpl
           target/${{ matrix.target }}/release/anoomark-agent$ext --help >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pkg.outputs.name }}
           path: |
@@ -179,7 +179,7 @@ jobs:
           for f in dist/*.cdx.json; do
             python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[1], d['specVersion'], len(d['components']), 'components')" "$f"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: dist/*.cdx.json

@@ -169,7 +169,7 @@ jobs:
           cargo run -q -p anoomark-cli -- lint /tmp/label.zpl
       - name: D365 end to end (emulator + agent + simulated D365)
         run: bash examples/d365/demo.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: label-preview
           path: /tmp/label.svg
