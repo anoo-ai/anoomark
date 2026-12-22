@@ -54,13 +54,35 @@ pub fn backoff(attempts: u32) -> Duration {
     Duration::from_millis(ms.min(30_000))
 }
 
+/// When a job that keeps failing is given up.
+#[derive(Debug, Clone, Copy)]
+pub struct GiveUp {
+    /// Failed attempts first (0 = never give up).
+    pub attempts: u32,
+    /// And at least this long since the job was accepted, so an outage of
+    /// the printer or the network does not fail the jobs waiting for it.
+    pub after: Duration,
+}
+
+impl GiveUp {
+    fn now(&self, job: &Job, now_ms: u64) -> bool {
+        self.attempts > 0
+            && job.attempts >= self.attempts
+            && u128::from(now_ms.saturating_sub(job.created_ms)) >= self.after.as_millis()
+    }
+}
+
+/// Shown on a job, and recorded, when the agent stopped while sending it.
+pub const MAY_HAVE_PRINTED: &str =
+    "the agent stopped while sending this job; it may have printed already";
+
 /// Shared queue state.
 pub struct Queue {
     jobs: Mutex<HashMap<Uuid, Job>>,
     finished: Mutex<std::collections::VecDeque<Uuid>>,
     printers: HashMap<String, PrinterSlot>,
     spool: Spool,
-    max_attempts: u32,
+    give_up: GiveUp,
     status_interval: Duration,
     audit: Arc<AuditLog>,
     alerter: Arc<Alerter>,
@@ -115,7 +137,7 @@ impl Queue {
     pub fn start(
         printers: &[PrinterConfig],
         spool: Spool,
-        max_attempts: u32,
+        give_up: GiveUp,
         status_interval: Duration,
         audit: Arc<AuditLog>,
         alerter: Arc<Alerter>,
@@ -139,13 +161,13 @@ impl Queue {
             );
             receivers.push((p.name.clone(), rx));
         }
-        let pending = spool.load()?;
+        let (pending, unreadable) = spool.load()?;
         let q = Arc::new(Self {
             jobs: Mutex::new(HashMap::new()),
             finished: Mutex::new(Default::default()),
             printers: slots,
             spool,
-            max_attempts,
+            give_up,
             status_interval,
             audit,
             alerter,
@@ -155,9 +177,33 @@ impl Queue {
         for (name, rx) in receivers {
             tokio::spawn(worker(q.clone(), name, rx));
         }
+        for name in unreadable {
+            let entry = Entry {
+                event: "spool_unreadable".into(),
+                actor: None,
+                job: None,
+                printer: None,
+                template: None,
+                version: None,
+                content_sha256: None,
+                copies: None,
+                detail: Some(format!("{name} is not a job; moved to unreadable/")),
+            };
+            if let Err(e) = q.audit.append(entry, now_ms()) {
+                q.alerter.audit_broken(&e.to_string());
+            }
+        }
         for job in pending {
             if !q.printers.contains_key(&job.printer) {
-                tracing::warn!(job = %job.id, printer = %job.printer, "spooled job for unknown printer; leaving it in the spool");
+                tracing::error!(job = %job.id, printer = %job.printer, "spooled job for unknown printer; leaving it in the spool");
+                let _ = q.record(
+                    "job_not_resumed",
+                    &job,
+                    Some(format!(
+                        "no printer named `{}` in the configuration; left in the spool",
+                        job.printer
+                    )),
+                );
                 continue;
             }
             if let Some(h) = q.held.lock().unwrap().as_mut() {
@@ -193,8 +239,14 @@ impl Queue {
                 continue;
             }
             // Jobs spooled by a version without the audit log, or left by
-            // a crash, print only with a record that says so.
-            if let Err(e) = self.record("job_resumed", &job, None) {
+            // a crash, print only with a record that says so. A job that
+            // was being sent may have printed: it prints again (a missing
+            // label stops a shipment), and the record and the job say so.
+            let note = (job.state == JobState::Printing).then(|| MAY_HAVE_PRINTED.to_string());
+            if note.is_some() {
+                job.last_error = note.clone();
+            }
+            if let Err(e) = self.record("job_resumed", &job, note) {
                 tracing::error!(job = %job.id, "not resuming spooled job, the audit log refused it: {e}");
                 continue;
             }
@@ -602,9 +654,16 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
             let checked = check(slot).await;
             q.report(slot);
             let sent = match checked {
-                Check::Go => send(&address, job.payload.as_bytes())
-                    .await
-                    .map_err(|e| format!("{address}: {e}")),
+                Check::Go => {
+                    // On disk as "printing" while it is sent, so a restart
+                    // knows it may have printed.
+                    if let Err(e) = q.spool.save(&job) {
+                        tracing::error!(job = %id, "could not mark the job as printing in the spool: {e}");
+                    }
+                    send(&address, job.payload.as_bytes())
+                        .await
+                        .map_err(|e| format!("{address}: {e}"))
+                }
                 Check::Down(msg) => Err(msg),
                 Check::Hold(problems) => {
                     // Not the printer's fault in a way retrying fixes on its
@@ -660,7 +719,7 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
                         st.last_error = Some(msg.clone());
                     }
                     q.report(slot);
-                    let give_up = q.max_attempts > 0 && job.attempts >= q.max_attempts;
+                    let give_up = q.give_up.now(&job, now_ms());
                     let job = q.update(id, |j| {
                         j.state = if give_up {
                             JobState::Failed
@@ -699,6 +758,33 @@ async fn worker(q: Arc<Queue>, name: String, mut rx: mpsc::UnboundedReceiver<Uui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outage_shorter_than_the_wait_fails_nothing() {
+        let rule = GiveUp {
+            attempts: 20,
+            after: Duration::from_secs(3600),
+        };
+        let mut job: Job = serde_json::from_str(
+            r#"{"id":"6f2c1a3e-9a4b-4b39-9d55-2f1d1b8c7e10","printer":"P","payload":"","source":"api","created_ms":0,"state":"retrying","attempts":500}"#,
+        )
+        .unwrap();
+        assert!(
+            !rule.now(&job, 3_599_999),
+            "many attempts, but not long enough"
+        );
+        assert!(rule.now(&job, 3_600_000));
+        job.attempts = 19;
+        assert!(
+            !rule.now(&job, 10_000_000),
+            "long enough, but too few attempts"
+        );
+        assert!(!GiveUp {
+            attempts: 0,
+            ..rule
+        }
+        .now(&job, u64::MAX));
+    }
 
     #[test]
     fn backoff_grows_and_caps() {

@@ -14,8 +14,11 @@ templates_dir = "examples/templates"
 # Environment variable holding the API secret (sent as "Authorization: Bearer <secret>").
 auth_secret_env = "ANOOMARK_SECRET"
 
-# Give up on a job after this many failed attempts (0 = retry forever).
+# Give up on a job after this many failed attempts (0 = retry forever), but
+# never before it has been retrying for give_up_after_mins, so a printer or
+# network outage of up to a day fails nothing (docs/outages.md).
 max_attempts = 20
+give_up_after_mins = 1440
 
 # Or read the secret from a file (useful for a Windows service); restrict who can read it.
 # auth_secret_file = "C:/ProgramData/AnooMark/secret.txt"

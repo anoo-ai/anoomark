@@ -84,7 +84,10 @@ pub fn build(
     let queue = queue::Queue::start(
         &config.printers,
         spool,
-        config.max_attempts,
+        queue::GiveUp {
+            attempts: config.max_attempts,
+            after: std::time::Duration::from_secs(config.give_up_after_mins.saturating_mul(60)),
+        },
         std::time::Duration::from_secs(config.status_interval_secs),
         audit,
         alerts::Alerter::start(

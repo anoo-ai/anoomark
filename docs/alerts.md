@@ -7,7 +7,7 @@ The agent can call a webhook when something needs a person:
 | `printer_error` | a printer reports a problem (paper out, head open, ribbon out, paused) for `alert_grace_secs` |
 | `printer_offline` | a printer cannot be reached for `alert_grace_secs` |
 | `printer_recovered` | a printer that was in error or offline is back |
-| `job_failed` | a job gave up after `max_attempts` |
+| `job_failed` | a job gave up after `max_attempts`, and no sooner than `give_up_after_mins` (default a day) after it was accepted |
 | `audit_broken` | the [audit log](audit.md) refused a record, so the agent refuses jobs (at most one alert per 10 minutes) |
 
 A printer that blips (offline for a few seconds, then back) does not page
