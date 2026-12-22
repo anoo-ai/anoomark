@@ -43,9 +43,16 @@ Template JSON: `name`, `width_mm`, `height_mm`, `fields`, `elements`.
   - `barcode`: `x_mm`, `y_mm`, `symbology`, `content`; optional
     `height_mm`, `module_dots`, `human_readable`, `rotation`. GS1
     content is bracketed: `(01){{gtin}}(10){{lot}}`.
-  - `box`, `line`, `ellipse` for frames, rules and circles. A straight
-    rule is a `line` with `direction` `horizontal` or `vertical` (or a thin
-    `box`); `down`/`up` are for diagonals only.
+  - `box` (frame): `x_mm`, `y_mm`, `width_mm`, `height_mm`; optional
+    `thickness_mm` (0.3 when absent), `rounding` (0 to 8), `white`,
+    `reverse`. A box as thick as half its height is a filled panel.
+  - `line` (rule): `x_mm`, `y_mm`, `direction` and its length:
+    `"horizontal"` with `width_mm`, or `"vertical"` with `height_mm`;
+    optional `thickness_mm`. A diagonal (`"down"` top-left to
+    bottom-right, `"up"` bottom-left to top-right) needs both `width_mm`
+    and `height_mm`, the box it crosses. There is no `length_mm`.
+  - `ellipse` (circle): `x_mm`, `y_mm`, `width_mm`, `height_mm`; optional
+    `thickness_mm`.
   - `image` (`png_base64`) for a logo, only when the person gives you the
     logo file. Don't trace a logo from a photo.
 - Keep a quiet zone (clear space) beside every barcode: at least 10 bar
