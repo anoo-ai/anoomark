@@ -11,11 +11,23 @@ param(
     [string]$Archive,
     [string]$Sums,
     [string]$Root = "C:\ProgramData\AnooMark",
-    [switch]$NoStart
+    [switch]$NoStart,
+    # The first start of a new version backs up the data, which takes time.
+    [int]$WaitSeconds = 120
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+Write-Host @"
+AnooMark is free software under the GNU AGPL v3 and comes with ABSOLUTELY
+NO WARRANTY, to the extent permitted by law. You do not have to accept the
+license to install or run it. It is pre-release software: before you rely on
+it, print test labels on your own printers and keep a way to print without it.
+  License:  https://github.com/anoo-ai/anoomark/blob/main/LICENSE
+  Safe use: https://github.com/anoo-ai/anoomark/blob/main/docs/safe-use.md
+
+"@
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
@@ -104,6 +116,10 @@ try {
 
     Copy-Item -Path $agentBin.FullName -Destination $versionDir -Force
     Copy-Item -Path $cliBin.FullName -Destination $versionDir -Force
+    foreach ($doc in 'LICENSE', 'NOTICE') {
+        $docPath = Join-Path $agentBin.DirectoryName $doc
+        if (Test-Path -Path $docPath) { Copy-Item -Path $docPath -Destination $versionDir -Force }
+    }
 
 
     $configPath = Join-Path $Root "agent.toml"
@@ -115,6 +131,7 @@ listen = "127.0.0.1:8080"
 spool_dir = "spool"
 template_store = "template-store"
 audit_file = "audit.jsonl"
+backup_dir = "backups"
 auth_secret_file = "secret.txt"
 
 # Add your printers, then: Restart-Service AnooMarkAgent
@@ -203,7 +220,7 @@ auth_secret_file = "secret.txt"
             $healthy = $false
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-            while ($sw.Elapsed.TotalSeconds -lt 30) {
+            while ($sw.Elapsed.TotalSeconds -lt $WaitSeconds) {
                 try {
                     $resp = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2
                     if ($resp.StatusCode -eq 200 -or $resp.StatusCode -eq 503) {
@@ -263,6 +280,7 @@ auth_secret_file = "secret.txt"
     Write-Host "AnooMark Agent version $Version installed successfully."
     Write-Host "Configuration file: $configPath"
     Write-Host "Log file: $logPath"
+    Write-Host "Backups (one before each new version runs): $(Join-Path $Root 'backups'). Copy them to another machine."
     Write-Host "To restart the service: Restart-Service AnooMarkAgent"
 } finally {
     if (Test-Path -Path $tempDir) {

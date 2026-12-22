@@ -2,6 +2,9 @@
 
 A site that already prints labels has hundreds of them, designed in BarTender, NiceLabel, Loftware, Dynamics 365 or by hand. AnooMark does not open those design files (that would mean reverse-engineering proprietary formats, which our [clean-room policy](clean-room.md) rules out). Instead it reads what every one of those systems already produces: the ZPL it sends to the printer.
 
+`-o` does not replace an existing file, because you may have edited it
+since. With `--force` it does, and keeps the old one as `<file>.bak`.
+
 ## 1. Capture the ZPL
 
 Any of these works:

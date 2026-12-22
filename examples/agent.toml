@@ -30,6 +30,10 @@ audit_file = "audit.jsonl"
 # Versioned templates with four-eyes approval (docs/template-approvals.md).
 template_store = "template-store"
 
+# Backups: made by the agent before a new version first uses existing data,
+# and by "anoomark-agent backup" (docs/backup-restore.md). Copy them off this machine.
+backup_dir = "backups"
+
 # Named users with roles; only the SHA-256 of each token is stored here.
 # Create one with: anoomark-agent new-token --user priya
 # [[users]]

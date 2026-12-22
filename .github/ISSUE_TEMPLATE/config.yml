@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Labels stopped or printed wrong at a working site
+    url: https://github.com/anoo-ai/anoomark/blob/main/SUPPORT.md
+    about: First steps to get printing again, and how to report it.
   - name: Report a security vulnerability
     url: https://github.com/anoo-ai/anoomark/security/advisories/new
     about: Please report security issues privately, not as public issues.

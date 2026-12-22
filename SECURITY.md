@@ -31,6 +31,10 @@ In scope: everything in this repository, including template parsing, ZPL parsing
 
 Out of scope: vulnerabilities in printers or their firmware (report those to the vendor), and issues that require an already-compromised host.
 
+## Telling users
+
+A fixed vulnerability is published as a GitHub security advisory with the affected versions. A release that can damage data or print wrong labels is withdrawn as described in [docs/releasing.md](docs/releasing.md#withdrawing-a-bad-release).
+
 ## Safe harbor
 
 We will not pursue legal action against good-faith research that follows this policy, avoids privacy violations and service disruption, and gives us reasonable time to respond before disclosure.

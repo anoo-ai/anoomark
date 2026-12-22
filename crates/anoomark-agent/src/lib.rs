@@ -15,6 +15,7 @@
 pub mod alerts;
 pub mod api;
 pub mod audit;
+pub mod backup;
 pub mod config;
 pub mod failover;
 pub mod fleet;

@@ -57,6 +57,10 @@ pub struct Config {
     /// `/v1/templates`. Never edit it by hand.
     #[serde(default = "default_template_store")]
     pub template_store: PathBuf,
+    /// Where backups go: one the first time a new version starts on
+    /// existing data, and any made with `anoomark-agent backup`.
+    #[serde(default = "default_backup_dir")]
+    pub backup_dir: PathBuf,
     /// API users, each with roles and the SHA-256 of their token. With
     /// users configured, every request is made as a named user, which the
     /// audit log records and the four-eyes approval rule needs.
@@ -129,6 +133,9 @@ fn default_alert_grace() -> u64 {
 }
 fn default_template_store() -> PathBuf {
     PathBuf::from("template-store")
+}
+fn default_backup_dir() -> PathBuf {
+    PathBuf::from("backups")
 }
 fn default_audit_file() -> PathBuf {
     PathBuf::from("audit.jsonl")

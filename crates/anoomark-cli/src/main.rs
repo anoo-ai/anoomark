@@ -5,7 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod mcp;
@@ -15,9 +15,15 @@ use anoomark_core::{Data, Template};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 
+/// Shown under `--help`.
+const NOTICE: &str = "\
+AnooMark comes with ABSOLUTELY NO WARRANTY, to the extent permitted by law.
+Pre-release software: test it on your own printers before you rely on it.
+Free software under the GNU AGPL v3; source: https://github.com/anoo-ai/anoomark";
+
 /// Open-source label control plane: templates in, printer-ready labels out.
 #[derive(Parser)]
-#[command(name = "anoomark", version, about)]
+#[command(name = "anoomark", version, about, after_help = NOTICE)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -66,9 +72,13 @@ enum Cmd {
         /// Template name (default: the file name).
         #[arg(long)]
         name: Option<String>,
-        /// Output template file (default: stdout).
+        /// Output template file (default: stdout). An existing file is not
+        /// replaced without `--force`.
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// Replace an existing output file, keeping the old one as `.bak`.
+        #[arg(long, requires = "out")]
+        force: bool,
     },
     /// Report ZPL commands the previewer does not understand or approximates.
     Lint {
@@ -234,7 +244,7 @@ fn emulate(listen: &str, out: &std::path::Path, dpi: u32, fault: Option<Fault>) 
     let listener =
         std::net::TcpListener::bind(listen).with_context(|| format!("binding {listen}"))?;
     eprintln!(
-        "printer emulator listening on {} ({dpi} dpi), saving to {}",
+        "printer emulator listening on {} ({dpi} dpi), saving to {}\nEMULATED: no label is printed on paper. A real printer can differ; test on yours before relying on it.",
         listener.local_addr()?,
         out.display()
     );
@@ -311,6 +321,54 @@ fn read_input(p: &PathBuf) -> Result<String> {
     }
 }
 
+/// Stop before `-o` overwrites a file the command reads, which would
+/// destroy the user's label.
+fn refuse_input_as_output(out: &Path, inputs: &[&PathBuf]) -> Result<()> {
+    let Ok(target) = out.canonicalize() else {
+        return Ok(()); // does not exist yet
+    };
+    for i in inputs {
+        if i.canonicalize().is_ok_and(|p| p == target) {
+            bail!(
+                "{} is the input file; choose another output file",
+                out.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Write an imported template. An existing file, which may have been edited
+/// by hand since, is kept: without `force` it is not touched, with it the
+/// old content goes to the first free `.bak` name, which is returned.
+fn write_template(out: &Path, json: &str, force: bool) -> Result<Option<PathBuf>> {
+    let mut kept = None;
+    if out.is_file() {
+        if !force {
+            bail!(
+                "{} already exists; choose another file, or --force to replace it (the old one is kept as .bak)",
+                out.display()
+            );
+        }
+        let backup = (1..)
+            .map(|n| {
+                let mut name = out.as_os_str().to_os_string();
+                name.push(if n == 1 {
+                    ".bak".to_string()
+                } else {
+                    format!(".bak{n}")
+                });
+                PathBuf::from(name)
+            })
+            .find(|p| !p.exists())
+            .context("no free backup name")?;
+        std::fs::copy(out, &backup).with_context(|| format!("writing {}", backup.display()))?;
+        kept = Some(backup);
+    }
+    std::fs::write(out, json).with_context(|| format!("writing {}", out.display()))?;
+    Ok(kept)
+}
+
 fn main() -> Result<()> {
     // HTTPS for `d365 simulate` and other calls: rustls with the ring provider.
     // ring is deprecated in rustls only for lacking post-quantum key exchange;
@@ -326,6 +384,10 @@ fn main() -> Result<()> {
             dpi,
             out,
         } => {
+            if let Some(p) = &out {
+                let inputs: Vec<&PathBuf> = std::iter::once(&template).chain(&data).collect();
+                refuse_input_as_output(p, &inputs)?;
+            }
             let t = Template::from_json(&read_input(&template)?)?;
             let mut values: Data = match data {
                 Some(p) => serde_json::from_str(&read_input(&p)?)
@@ -345,6 +407,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Preview { zpl, dpi, out } => {
+            refuse_input_as_output(&out, &[&zpl])?;
             let label = anoomark_zpl::render(&read_input(&zpl)?, dpi);
             for w in &label.warnings {
                 eprintln!("warning: {} at byte {}: {}", w.command, w.offset, w.message);
@@ -367,7 +430,11 @@ fn main() -> Result<()> {
             dpi,
             name,
             out,
+            force,
         } => {
+            if let Some(p) = &out {
+                refuse_input_as_output(p, &[&zpl])?;
+            }
             let name = name.unwrap_or_else(|| {
                 zpl.file_stem()
                     .map_or("imported".into(), |s| s.to_string_lossy().into_owned())
@@ -381,7 +448,9 @@ fn main() -> Result<()> {
 ";
             match out {
                 Some(p) => {
-                    std::fs::write(&p, json).with_context(|| format!("writing {}", p.display()))?;
+                    if let Some(old) = write_template(&p, &json, force)? {
+                        eprintln!("kept the previous file as {}", old.display());
+                    }
                     eprintln!(
                         "wrote {} ({} elements, {} fields, {} warnings)",
                         p.display(),
@@ -592,6 +661,27 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use anoomark_zpl::status::parse_host_status;
+
+    #[test]
+    fn an_edited_template_is_never_lost() {
+        let dir = std::env::temp_dir().join(format!("anoomark-cli-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.json");
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        assert_eq!(write_template(&p, "edited", false).unwrap(), None);
+        assert!(write_template(&p, "new", false).is_err());
+        assert_eq!(read(&p), "edited");
+        let first = write_template(&p, "new", true).unwrap().unwrap();
+        let second = write_template(&p, "newer", true).unwrap().unwrap();
+        assert_eq!(
+            (read(&first), read(&second)),
+            ("edited".into(), "new".into())
+        );
+        assert_eq!(read(&p), "newer");
+        assert!(refuse_input_as_output(&dir.join(".").join("t.json"), &[&p]).is_err());
+        assert!(refuse_input_as_output(&dir.join("other.json"), &[&p]).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn emulated_host_status_parses() {

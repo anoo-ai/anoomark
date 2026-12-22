@@ -6,16 +6,22 @@
 use std::future::Future;
 use std::path::PathBuf;
 
-use anoomark_agent::{api, build, config::Config};
+use anoomark_agent::{api, backup, build, config::Config};
 use anyhow::{Context, Result};
 use clap::Parser;
 
 #[cfg(windows)]
 mod service;
 
+/// Shown under `--help`.
+const NOTICE: &str = "\
+AnooMark comes with ABSOLUTELY NO WARRANTY, to the extent permitted by law.
+Pre-release software: test it on your own printers before you rely on it.
+Free software under the GNU AGPL v3; source: https://github.com/anoo-ai/anoomark";
+
 /// AnooMark edge agent: print queue, printer status and ERP connectors.
 #[derive(Parser)]
-#[command(name = "anoomark-agent", version, about)]
+#[command(name = "anoomark-agent", version, about, after_help = NOTICE)]
 struct Args {
     /// Configuration file.
     #[arg(short, long, default_value = "agent.toml")]
@@ -34,6 +40,16 @@ enum Command {
         /// User name for the printed config entry.
         #[arg(long, default_value = "name")]
         user: String,
+    },
+    /// Copy the config, templates, audit log and print jobs to a new folder
+    /// under `backup_dir` and check the copy. Safe while the agent runs.
+    Backup,
+    /// Put the templates back from a backup, and the audit log if the
+    /// current one is damaged. Stop the agent first. Current files are set
+    /// aside, not deleted.
+    Restore {
+        /// Backup folder, e.g. backups/20261222T074500Z-v0.3.0
+        from: PathBuf,
     },
     /// Windows service operations.
     #[cfg(windows)]
@@ -83,6 +99,12 @@ pub async fn serve(
     let text = std::fs::read_to_string(&config_path)
         .with_context(|| format!("reading {}", config_path.display()))?;
     let config = Config::from_toml(&text)?;
+    // Before anything opens the data: a new version may change it.
+    if let Some(dir) = backup::before_new_version(&config, &config_path)
+        .context("backing up before the first start of this version")?
+    {
+        tracing::info!("new version: backed up to {}", dir.display());
+    }
 
     let secret = match &config.auth_secret_file {
         Some(p) => Some(
@@ -179,6 +201,22 @@ name = {user:?}
 roles = [\"print\"]
 token_sha256 = \"{hash}\""
             );
+            return Ok(());
+        }
+        Some(command @ (Command::Backup | Command::Restore { .. })) => {
+            let config = Config::from_toml(
+                &std::fs::read_to_string(&args.config)
+                    .with_context(|| format!("reading {}", args.config.display()))?,
+            )?;
+            if let Command::Restore { from } = command {
+                for line in backup::restore(&config, &from)? {
+                    println!("{line}");
+                }
+            } else {
+                let dir = backup::create(&config, &args.config, "made by hand")?;
+                println!("backed up to {}", dir.display());
+                println!("Copy it to another machine: a backup on the same disk is lost with it.");
+            }
             return Ok(());
         }
         #[cfg(windows)]

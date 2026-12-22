@@ -7,3 +7,4 @@
 /spool
 /printed
 *.cdx.json
+/backups
