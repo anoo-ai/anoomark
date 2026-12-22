@@ -267,9 +267,13 @@ pub enum Element {
         x_mm: f64,
         /// Top edge.
         y_mm: f64,
-        /// Width.
+        /// Width: the length of a horizontal line. May be left out for a
+        /// vertical one.
+        #[serde(default, skip_serializing_if = "is_zero_f64")]
         width_mm: f64,
-        /// Height.
+        /// Height: the length of a vertical line. May be left out for a
+        /// horizontal one.
+        #[serde(default, skip_serializing_if = "is_zero_f64")]
         height_mm: f64,
         /// Horizontal line thickness.
         #[serde(default = "default_thickness")]
@@ -402,6 +406,11 @@ impl Element {
     }
 }
 
+/// Above zero (false for NaN).
+fn positive(v: f64) -> bool {
+    v > 0.0
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -439,8 +448,24 @@ pub const MAX_ELEMENTS: usize = 2000;
 
 impl Template {
     /// Parse a template from JSON.
+    ///
+    /// An element that does not parse is named by its index and type, e.g.
+    /// "elements[3] (line): unknown field `length_mm`", so that whoever
+    /// wrote it (a person or an AI model) knows which one to fix.
     pub fn from_json(s: &str) -> crate::Result<Self> {
-        serde_json::from_str(s).map_err(|e| crate::Error::Template(e.to_string()))
+        serde_json::from_str(s)
+            .map_err(|e| crate::Error::Template(Self::locate(s).unwrap_or_else(|| e.to_string())))
+    }
+
+    /// The first element that does not parse on its own, with its error.
+    fn locate(s: &str) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(s).ok()?;
+        let elements = v.get("elements")?.as_array()?;
+        elements.iter().enumerate().find_map(|(i, e)| {
+            let err = Element::deserialize(e).err()?;
+            let kind = e.get("type").and_then(|t| t.as_str()).unwrap_or("no type");
+            Some(format!("elements[{i}] ({kind}): {err}"))
+        })
     }
 
     /// Check structural rules that serde cannot express.
@@ -460,112 +485,145 @@ impl Template {
                 "a template may have at most {MAX_ELEMENTS} elements"
             )));
         }
-        for el in &self.elements {
-            if let Element::Text { wrap: Some(w), .. } = el {
-                if !(w.width_mm > 0.0 && w.width_mm <= MAX_LABEL_MM) {
-                    return Err(crate::Error::Template(format!(
-                        "wrap width must be above 0 and at most {MAX_LABEL_MM} mm"
-                    )));
+        for (i, el) in self.elements.iter().enumerate() {
+            self.check_element(el).map_err(|e| match e {
+                crate::Error::Template(m) => {
+                    crate::Error::Template(format!("elements[{i}] ({}): {m}", el.kind()))
                 }
-                if !(1..=9999).contains(&w.max_lines) {
-                    return Err(crate::Error::Template(
-                        "wrap max_lines must be between 1 and 9999".into(),
-                    ));
-                }
-                if !(0.0..=MAX_LABEL_MM).contains(&w.line_spacing_mm) {
-                    return Err(crate::Error::Template(
-                        "wrap line_spacing_mm must be 0 or more".into(),
-                    ));
-                }
+                other => other,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn check_element(&self, el: &Element) -> crate::Result<()> {
+        if let Element::Text { wrap: Some(w), .. } = el {
+            if !(w.width_mm > 0.0 && w.width_mm <= MAX_LABEL_MM) {
+                return Err(crate::Error::Template(format!(
+                    "wrap width must be above 0 and at most {MAX_LABEL_MM} mm"
+                )));
             }
-            if let Element::Text { font: Some(f), .. } = el {
-                let ok = matches!(f.as_bytes(), [b'A'..=b'H' | b'P'..=b'V']);
-                if !ok {
-                    return Err(crate::Error::Template(format!(
-                        "font `{f}` is not a built-in printer font: use A to H or P to V, or leave it out for font 0"
-                    )));
-                }
-            }
-            if matches!(el, Element::Line { .. }) && el.line_direction().is_none() {
+            if !(1..=9999).contains(&w.max_lines) {
                 return Err(crate::Error::Template(
-                    "a diagonal line needs `direction`: `down` (top-left to bottom-right) or `up` (bottom-left to top-right); a straight rule is `horizontal` or `vertical`, or give it a height (width) no more than its thickness".into(),
+                    "wrap max_lines must be between 1 and 9999".into(),
                 ));
             }
-            match el {
-                Element::Box { rounding, .. } if *rounding > 8 => {
-                    return Err(crate::Error::Template("box rounding must be 0 to 8".into()));
+            if !(0.0..=MAX_LABEL_MM).contains(&w.line_spacing_mm) {
+                return Err(crate::Error::Template(
+                    "wrap line_spacing_mm must be 0 or more".into(),
+                ));
+            }
+        }
+        if let Element::Text { font: Some(f), .. } = el {
+            let ok = matches!(f.as_bytes(), [b'A'..=b'H' | b'P'..=b'V']);
+            if !ok {
+                return Err(crate::Error::Template(format!(
+                    "font `{f}` is not a built-in printer font: use A to H or P to V, or leave it out for font 0"
+                )));
+            }
+        }
+        if let Element::Line {
+            width_mm,
+            height_mm,
+            ..
+        } = el
+        {
+            match el.line_direction() {
+                None => return Err(crate::Error::Template(
+                    "a diagonal line needs `direction`: `down` (top-left to bottom-right) or `up` (bottom-left to top-right); a straight rule is `horizontal` or `vertical`, or give it a height (width) no more than its thickness".into(),
+                )),
+                Some(Diagonal::Horizontal) if !positive(*width_mm) => {
+                    return Err(crate::Error::Template(
+                        "a horizontal line needs `width_mm`, its length".into(),
+                    ))
                 }
-                Element::Barcode {
-                    columns,
-                    security_level,
-                    mode,
-                    ratio,
-                    row_height,
-                    aztec_size,
-                    rows,
-                    error_correction,
-                    symbology,
-                    ..
-                } => {
-                    if aztec_size.is_some_and(|z| !matches!(z, 1..=99 | 101..=104 | 201..=232)) {
-                        return Err(crate::Error::Template(
-                            "aztec_size must be 1-99, 101-104 or 201-232".into(),
-                        ));
-                    }
-                    if ratio.is_some_and(|r| !(2.0..=3.0).contains(&r)) {
-                        return Err(crate::Error::Template(
-                            "bar ratio must be 2.0 to 3.0".into(),
-                        ));
-                    }
-                    if *row_height == Some(0) {
-                        return Err(crate::Error::Template(
-                            "PDF417 row_height must be at least 1".into(),
-                        ));
-                    }
-                    let dm = matches!(symbology, Symbology::DataMatrix | Symbology::Gs1DataMatrix);
-                    if !dm && columns.is_some_and(|c| !(1..=30).contains(&c)) {
-                        return Err(crate::Error::Template(
-                            "PDF417 columns must be 1 to 30".into(),
-                        ));
-                    }
-                    if dm
-                        && (columns.is_some() != rows.is_some()
-                            || columns.is_some_and(|c| !(8..=144).contains(&c))
-                            || rows.is_some_and(|r| !(8..=144).contains(&r)))
-                    {
-                        return Err(crate::Error::Template(
-                            "Data Matrix columns and rows go together, 8 to 144 each".into(),
-                        ));
-                    }
-                    if error_correction.is_some_and(|e| !matches!(e, 'L' | 'M' | 'Q' | 'H')) {
-                        return Err(crate::Error::Template(
-                            "QR error_correction must be L, M, Q or H".into(),
-                        ));
-                    }
-                    if security_level.is_some_and(|s| s > 8) {
-                        return Err(crate::Error::Template(
-                            "PDF417 security_level must be 0 to 8".into(),
-                        ));
-                    }
-                    if mode.is_some_and(|m| !matches!(m, 2 | 3 | 4 | 6)) {
-                        return Err(crate::Error::Template(
-                            "MaxiCode mode must be 2, 3, 4 or 6".into(),
-                        ));
-                    }
+                Some(Diagonal::Vertical) if !positive(*height_mm) => {
+                    return Err(crate::Error::Template(
+                        "a vertical line needs `height_mm`, its length".into(),
+                    ))
+                }
+                Some(Diagonal::Down | Diagonal::Up) if !(positive(*width_mm) && positive(*height_mm)) => {
+                    return Err(crate::Error::Template(
+                        "a diagonal line needs `width_mm` and `height_mm`, the box it crosses".into(),
+                    ))
                 }
                 _ => {}
             }
-            if let Element::Text { rotation, .. } | Element::Barcode { rotation, .. } = el {
-                if !matches!(rotation, 0 | 90 | 180 | 270) {
-                    return Err(crate::Error::Template(format!(
-                        "rotation must be 0, 90, 180 or 270, not {rotation}"
-                    )));
+        }
+        match el {
+            Element::Box { rounding, .. } if *rounding > 8 => {
+                return Err(crate::Error::Template("box rounding must be 0 to 8".into()));
+            }
+            Element::Barcode {
+                columns,
+                security_level,
+                mode,
+                ratio,
+                row_height,
+                aztec_size,
+                rows,
+                error_correction,
+                symbology,
+                ..
+            } => {
+                if aztec_size.is_some_and(|z| !matches!(z, 1..=99 | 101..=104 | 201..=232)) {
+                    return Err(crate::Error::Template(
+                        "aztec_size must be 1-99, 101-104 or 201-232".into(),
+                    ));
+                }
+                if ratio.is_some_and(|r| !(2.0..=3.0).contains(&r)) {
+                    return Err(crate::Error::Template(
+                        "bar ratio must be 2.0 to 3.0".into(),
+                    ));
+                }
+                if *row_height == Some(0) {
+                    return Err(crate::Error::Template(
+                        "PDF417 row_height must be at least 1".into(),
+                    ));
+                }
+                let dm = matches!(symbology, Symbology::DataMatrix | Symbology::Gs1DataMatrix);
+                if !dm && columns.is_some_and(|c| !(1..=30).contains(&c)) {
+                    return Err(crate::Error::Template(
+                        "PDF417 columns must be 1 to 30".into(),
+                    ));
+                }
+                if dm
+                    && (columns.is_some() != rows.is_some()
+                        || columns.is_some_and(|c| !(8..=144).contains(&c))
+                        || rows.is_some_and(|r| !(8..=144).contains(&r)))
+                {
+                    return Err(crate::Error::Template(
+                        "Data Matrix columns and rows go together, 8 to 144 each".into(),
+                    ));
+                }
+                if error_correction.is_some_and(|e| !matches!(e, 'L' | 'M' | 'Q' | 'H')) {
+                    return Err(crate::Error::Template(
+                        "QR error_correction must be L, M, Q or H".into(),
+                    ));
+                }
+                if security_level.is_some_and(|s| s > 8) {
+                    return Err(crate::Error::Template(
+                        "PDF417 security_level must be 0 to 8".into(),
+                    ));
+                }
+                if mode.is_some_and(|m| !matches!(m, 2 | 3 | 4 | 6)) {
+                    return Err(crate::Error::Template(
+                        "MaxiCode mode must be 2, 3, 4 or 6".into(),
+                    ));
                 }
             }
-            for name in crate::bind::placeholders(el.content())? {
-                if !self.fields.iter().any(|f| f.name == name) {
-                    return Err(crate::Error::UndeclaredField(name));
-                }
+            _ => {}
+        }
+        if let Element::Text { rotation, .. } | Element::Barcode { rotation, .. } = el {
+            if !matches!(rotation, 0 | 90 | 180 | 270) {
+                return Err(crate::Error::Template(format!(
+                    "rotation must be 0, 90, 180 or 270, not {rotation}"
+                )));
+            }
+        }
+        for name in crate::bind::placeholders(el.content())? {
+            if !self.fields.iter().any(|f| f.name == name) {
+                return Err(crate::Error::UndeclaredField(name));
             }
         }
         Ok(())
@@ -573,6 +631,18 @@ impl Template {
 }
 
 impl Element {
+    /// The element's `type`, as written in JSON.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Element::Text { .. } => "text",
+            Element::Box { .. } => "box",
+            Element::Ellipse { .. } => "ellipse",
+            Element::Line { .. } => "line",
+            Element::Barcode { .. } => "barcode",
+            Element::Image { .. } => "image",
+        }
+    }
+
     /// The bindable content of the element (empty for shapes).
     pub fn content(&self) -> &str {
         match self {

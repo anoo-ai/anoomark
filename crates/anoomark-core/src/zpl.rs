@@ -507,7 +507,54 @@ mod tests {
         )
         .unwrap();
         let e = t.validate().unwrap_err().to_string();
-        assert!(e.contains("diagonal line needs `direction`"), "{e}");
+        assert!(
+            e.contains("elements[0] (line): a diagonal line needs `direction`"),
+            "{e}"
+        );
+        // A rule needs only its length: AI models write it that way.
+        let h = one_el(
+            r#"{"type":"line","x_mm":2,"y_mm":10,"width_mm":50,"direction":"horizontal","thickness_mm":0.5}"#,
+            &[],
+        );
+        assert!(h.contains("^FO16,80^GB400,4,4,B,0^FS"), "{h}");
+        let v = one_el(
+            r#"{"type":"line","x_mm":2,"y_mm":10,"height_mm":20,"direction":"vertical"}"#,
+            &[],
+        );
+        assert!(v.contains("^GB2,160,2,B,0^FS"), "{v}");
+        // Without its length it is refused, saying which element and why.
+        let t = Template::from_json(
+            r#"{"name":"t","width_mm":100,"height_mm":50,"fields":[],
+                "elements":[{"type":"box","x_mm":0,"y_mm":0,"width_mm":9,"height_mm":9},
+                            {"type":"line","x_mm":0,"y_mm":0,"direction":"horizontal"}]}"#,
+        )
+        .unwrap();
+        let e = t.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("elements[1] (line): a horizontal line needs `width_mm`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_bad_element_is_named_by_index_and_type() {
+        let e = Template::from_json(
+            r#"{"name":"t","width_mm":100,"height_mm":50,"elements":[
+                {"type":"text","x_mm":1,"y_mm":1,"height_mm":3,"content":"A"},
+                {"type":"line","x_mm":2,"y_mm":32,"direction":"horizontal","length_mm":97.6}]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("elements[1] (line): unknown field `length_mm`"),
+            "{e}"
+        );
+        // Not an element problem: serde's own message, with its position.
+        let e =
+            Template::from_json(r#"{"name":"t","width_mm":100,"height_mm":50,"elements":null}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(e.contains("expected a sequence"), "{e}");
     }
 
     #[test]
