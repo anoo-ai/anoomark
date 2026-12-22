@@ -31,9 +31,15 @@ pub struct Config {
     /// Restrict who can read it.
     #[serde(default)]
     pub auth_secret_file: Option<PathBuf>,
-    /// Give up on a job after this many failed attempts (0 = retry forever).
+    /// Give up on a job after this many failed attempts (0 = retry forever),
+    /// but never before it has waited `give_up_after_mins`: a printer or
+    /// network outage must not throw away labels.
     #[serde(default = "default_max_attempts")]
     pub max_attempts: u32,
+    /// Minutes a job keeps retrying, from when it was accepted, before
+    /// `max_attempts` can fail it (0 = `max_attempts` alone decides).
+    #[serde(default = "default_give_up_after_mins")]
+    pub give_up_after_mins: u64,
     /// Seconds between printer status checks while a printer is idle
     /// (0 = only check before each job).
     #[serde(default = "default_status_interval")]
@@ -133,6 +139,9 @@ fn default_secret_env() -> String {
 fn default_max_attempts() -> u32 {
     20
 }
+fn default_give_up_after_mins() -> u64 {
+    24 * 60
+}
 fn default_dpi() -> u32 {
     203
 }
@@ -181,6 +190,7 @@ mod tests {
         let c = Config::from_toml(include_str!("../../../examples/agent.toml")).unwrap();
         assert_eq!(c.printers.len(), 1);
         assert_eq!(c.max_attempts, 20);
+        assert_eq!(c.give_up_after_mins, 24 * 60);
     }
 
     #[test]

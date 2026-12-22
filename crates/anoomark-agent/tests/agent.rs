@@ -44,6 +44,7 @@ fn config(dir: &std::path::Path, address: String) -> Config {
         templates_dir: Some(templates.into()),
         auth_secret_env: "UNUSED".into(),
         max_attempts: 0,
+        give_up_after_mins: 0,
         status_interval_secs: 0,
         tls: None,
         auth_secret_file: None,
@@ -952,6 +953,93 @@ async fn resumed_jobs_are_audited() {
     assert_eq!(recs[0].entry.job.unwrap().to_string(), id);
     assert_eq!(recs[0].entry.copies, None, "unknown, not 1");
     assert_eq!(recs[1].entry.event, "job_printed");
+}
+
+#[tokio::test]
+async fn an_outage_longer_than_max_attempts_fails_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let mut cfg = config(dir.path(), addr.to_string());
+    cfg.max_attempts = 1;
+    cfg.give_up_after_mins = 60;
+    let app = api::router(build(&cfg, Some(SECRET.into())).unwrap());
+    let (s, r) = call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        r#"{"printer":"DOCK-01","zpl":"^XA^FDafter-outage^FS^XZ"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let id = r["id"].as_str().unwrap().to_string();
+    // Well past max_attempts while the printer is down.
+    let mut attempts = 0;
+    for _ in 0..200 {
+        let (_, j) = call(&app, "GET", &format!("/v1/jobs/{id}"), "", true).await;
+        assert_ne!(j["state"], "failed", "{j}");
+        attempts = j["attempts"].as_u64().unwrap();
+        if attempts >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(attempts >= 3);
+    let got = fake_printer(TcpListener::bind(addr).await.unwrap()).await;
+    wait_until("printed after the outage", 20, || {
+        got.lock().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(got.lock().unwrap()[0], "^XA^FDafter-outage^FS^XZ");
+}
+
+#[tokio::test]
+async fn a_job_cut_off_while_sending_prints_again_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::fs::create_dir_all(dir.path().join("spool")).unwrap();
+    let id = "7a1d2b3c-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    std::fs::write(
+        dir.path().join("spool").join(format!("{id}.json")),
+        format!(r#"{{"id":"{id}","printer":"DOCK-01","payload":"^XA^FDcut^FS^XZ","source":"api","created_ms":1,"state":"printing","attempts":1,"copies":1}}"#),
+    )
+    .unwrap();
+    let got = fake_printer(listener).await;
+    let _state = build(&config(dir.path(), addr), Some(SECRET.into())).unwrap();
+    wait_for(|| got.lock().unwrap().len() == 1).await;
+    let recs = anoomark_agent::audit::read_range(&dir.path().join("audit.jsonl"), 0, 10).unwrap();
+    assert_eq!(recs[0].entry.event, "job_resumed");
+    assert_eq!(
+        recs[0].entry.detail.as_deref(),
+        Some(anoomark_agent::queue::MAY_HAVE_PRINTED)
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_spool_file_is_set_aside_and_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    std::fs::create_dir_all(&spool).unwrap();
+    std::fs::write(spool.join("broken.json"), b"{\"id\": tru").unwrap();
+    let _state = build(
+        &config(dir.path(), "127.0.0.1:1".into()),
+        Some(SECRET.into()),
+    )
+    .unwrap();
+    assert!(!spool.join("broken.json").exists());
+    assert!(spool.join("unreadable").join("broken.json").exists());
+    let recs = anoomark_agent::audit::read_range(&dir.path().join("audit.jsonl"), 0, 10).unwrap();
+    assert_eq!(recs[0].entry.event, "spool_unreadable");
+    assert!(recs[0]
+        .entry
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("broken.json"));
 }
 
 /// A webhook receiver that records request bodies and answers 200.

@@ -78,7 +78,7 @@ anoomark emulate --listen 127.0.0.1:9100 --out printed
 
 ### Edge agent and Dynamics 365
 
-The edge agent runs next to the printers. It accepts jobs over HTTP, writes each one to disk before acknowledging it, and prints in order with retries, so labels survive printer outages and restarts. Delivery is at least once: a label is never lost, but if the agent stops in the instant between the printer accepting a label and the agent recording it, that label prints again on restart.
+The edge agent runs next to the printers. It accepts jobs over HTTP, writes each one to disk before acknowledging it, and prints in order with retries, so labels survive printer outages and restarts. Delivery is at least once: a label is never lost, but if the agent stops in the instant between the printer accepting a label and the agent recording it, that label prints again on restart, and the audit log says so. [What a job survives](docs/outages.md).
 
 ```bash
 ANOOMARK_SECRET=change-me anoomark-agent --config examples/agent.toml

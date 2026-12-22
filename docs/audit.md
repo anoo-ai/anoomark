@@ -20,7 +20,7 @@ config file's folder). One JSON record per line:
 |---|---|
 | `seq` | 1, 2, 3, … with no gaps |
 | `time_ms` | milliseconds since the Unix epoch (UTC) |
-| `event` | `job_accepted`, `job_printed`, `job_failed`, `job_dropped` (accepted but could not be spooled), `job_resumed` (found in the spool at start-up), `template_draft_created`, `template_approved`, `template_rejected` |
+| `event` | `job_accepted`, `job_printed`, `job_failed`, `job_dropped` (accepted but could not be spooled), `job_resumed` (found in the spool at start-up; `detail` says so when the agent stopped while sending it, so it may print twice), `job_not_resumed` (spooled for a printer no longer configured; left in the spool), `spool_unreadable` (a spool file that is not a job, moved to `unreadable/`), `template_draft_created`, `template_approved`, `template_rejected` |
 | `actor` | the API user who asked, once users are configured |
 | `job`, `printer` | the print job and its printer |
 | `template`, `version` | the template and version the label was compiled from, if any |

@@ -19,6 +19,7 @@ impl Spool {
     /// Open (and create) the spool directory.
     pub fn open(dir: &Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir.join("failed"))?;
+        std::fs::create_dir_all(dir.join("unreadable"))?;
         Ok(Self {
             dir: dir.to_path_buf(),
         })
@@ -51,26 +52,40 @@ impl Spool {
 
     /// Move a job that gave up into `failed/` for inspection.
     pub fn fail(&self, job: &Job) -> std::io::Result<()> {
-        std::fs::write(
-            self.dir.join("failed").join(format!("{}.json", job.id)),
-            serde_json::to_vec(job)?,
+        crate::fsutil::write_atomic(
+            &self.dir.join("failed").join(format!("{}.json", job.id)),
+            &serde_json::to_vec(job)?,
         )?;
         self.remove(job)
     }
 
-    /// Load pending jobs, oldest first.
-    pub fn load(&self) -> std::io::Result<Vec<Job>> {
+    /// Load pending jobs, oldest first. A file that is not a job (damaged
+    /// by a disk fault, or edited by hand) is moved to `unreadable/` and
+    /// named in the second list, so it is neither printed nor silently
+    /// left behind.
+    pub fn load(&self) -> std::io::Result<(Vec<Job>, Vec<String>)> {
         let mut jobs = Vec::new();
+        let mut unreadable = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let p = entry?.path();
             if p.extension().is_some_and(|e| e == "json") {
                 match std::fs::read(&p).map(|b| serde_json::from_slice::<Job>(&b)) {
                     Ok(Ok(job)) => jobs.push(job),
-                    _ => tracing::warn!(path = %p.display(), "skipping unreadable spool file"),
+                    Ok(Err(e)) => {
+                        let name = p
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        tracing::error!(path = %p.display(), "unreadable spool file, moved to unreadable/: {e}");
+                        std::fs::rename(&p, self.dir.join("unreadable").join(&name))?;
+                        unreadable.push(name);
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }
         jobs.sort_by_key(|j| (j.created_ms, j.id));
-        Ok(jobs)
+        Ok((jobs, unreadable))
     }
 }

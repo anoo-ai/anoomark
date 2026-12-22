@@ -636,7 +636,7 @@ impl Failover {
                 "no heartbeat from the primary; taking over",
             );
         }
-        let jobs = replicas.load().unwrap_or_else(|e| {
+        let jobs = replicas.load().map(|(jobs, _)| jobs).unwrap_or_else(|e| {
             tracing::error!("failover: could not read job copies: {e}");
             Vec::new()
         });
