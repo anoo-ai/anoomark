@@ -357,6 +357,11 @@ pub enum Element {
         /// frame, e.g. `{{gtin:1 2 5 5 1}}`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bearer_mm: Option<f64>,
+        /// With `bearer_mm`: the white between the bars and the frame's
+        /// sides, in mm. Default and minimum: 10 narrow bars, the GS1
+        /// quiet zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bearer_quiet_mm: Option<f64>,
     },
     /// A logo or other picture, printed in black and white.
     Image {
@@ -573,9 +578,15 @@ impl Template {
                 error_correction,
                 symbology,
                 bearer_mm,
+                bearer_quiet_mm,
                 human_readable,
                 ..
             } => {
+                if bearer_quiet_mm.is_some() && bearer_mm.is_none() {
+                    return Err(crate::Error::Template(
+                        "`bearer_quiet_mm` needs `bearer_mm`".into(),
+                    ));
+                }
                 if let Some(b) = bearer_mm {
                     if *symbology != Symbology::Itf {
                         return Err(crate::Error::Template(

@@ -80,6 +80,7 @@ Options for the newer symbologies, all optional:
 | `check_digit` | `code39`, `itf` | Add a check character (mod 43, or mod 10 for `itf`). Default false. |
 | `ratio` | `code39`, `itf` | Wide-to-narrow bar ratio, 2.0 to 3.0. Default 3.0. |
 | `bearer_mm` | `itf` | A bearer bar frame this thick around the bars and their quiet zones (10 narrow bars each side), touching the top and bottom of the bars, as GS1 asks for ITF-14 on cartons (at least twice the narrow bar). `x_mm`, `y_mm` stay the top-left of the bars, so leave room for the frame. Needs `"human_readable": false`: print the digits as a text below the frame, grouped as `{{gtin:1 2 5 5 1}}`. |
+| `bearer_quiet_mm` | `itf` with `bearer_mm` | The white between the bars and the frame's sides, in mm. Default and minimum: 10 narrow bars (the GS1 quiet zone). |
 | `columns` | `pdf417` | Data columns, 1 to 30. Default: chosen for a symbol about twice as wide as tall. |
 | `columns`, `rows` | `data_matrix`, `gs1_data_matrix` | A fixed symbol size, e.g. 18 × 18 (both 8 to 144, set together). Default: the smallest square that holds the data. |
 | `error_correction` | `qr` | `L`, `M`, `Q` or `H`. Default `Q`. |

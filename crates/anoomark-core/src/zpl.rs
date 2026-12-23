@@ -264,6 +264,7 @@ impl Template {
                     rows,
                     error_correction,
                     bearer_mm,
+                    bearer_quiet_mm,
                 } => {
                     let value = render(content, &values)?;
                     let m = (*module_dots).clamp(1, 10);
@@ -355,7 +356,17 @@ impl Template {
                                         anoomark_zpl::linear::Element::Wide => narrow * r,
                                     })
                                     .sum();
-                                let (t, quiet) = (d(b).max(1), 10 * m);
+                                let t = d(b).max(1);
+                                let quiet = match bearer_quiet_mm {
+                                    None => 10 * m,
+                                    Some(q) if d(*q) >= 10 * m => d(*q),
+                                    Some(q) => {
+                                        return Err(crate::Error::Template(format!(
+                                            "`bearer_quiet_mm` {q} is narrower than the GS1 quiet zone, 10 narrow bars ({:.2} mm)",
+                                            f64::from(10 * m) * 25.4 / f64::from(dpi)
+                                        )))
+                                    }
+                                };
                                 let (x0, y0) = (d(*x_mm), d(*y_mm));
                                 let (bw, bh) = (width.round() as u32, h);
                                 let (fw, fh) = (bw + 2 * (quiet + t), bh + 2 * t);
@@ -629,6 +640,17 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("must be above 0"), "{e}");
+        let z = t(r#","human_readable":false,"bearer_mm":1.75,"bearer_quiet_mm":7.5"#)
+            .unwrap()
+            .compile_zpl(&data, 203)
+            .unwrap();
+        assert!(z.contains("^FO26,123^GB630,194,14,B,0^FS"), "{z}");
+        let e = t(r#","human_readable":false,"bearer_mm":1.75,"bearer_quiet_mm":3"#)
+            .unwrap()
+            .compile_zpl(&data, 203)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("narrower than the GS1 quiet zone"), "{e}");
     }
 
     #[test]
