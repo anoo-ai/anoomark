@@ -349,6 +349,14 @@ pub enum Element {
         /// a symbol on a filled box.
         #[serde(default, skip_serializing_if = "is_false")]
         reverse: bool,
+        /// Interleaved 2 of 5 (ITF-14): a bearer bar frame this thick, in
+        /// mm, around the bars and their quiet zones (10 narrow bars each
+        /// side), touching the top and bottom of the bars, as GS1 asks on
+        /// cartons. (x, y) stays the top-left of the bars. Needs
+        /// `human_readable: false`: print the digits as a text below the
+        /// frame, e.g. `{{gtin:1 2 5 5 1}}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bearer_mm: Option<f64>,
     },
     /// A logo or other picture, printed in black and white.
     Image {
@@ -564,8 +572,27 @@ impl Template {
                 rows,
                 error_correction,
                 symbology,
+                bearer_mm,
+                human_readable,
                 ..
             } => {
+                if let Some(b) = bearer_mm {
+                    if *symbology != Symbology::Itf {
+                        return Err(crate::Error::Template(
+                            "`bearer_mm` is for Interleaved 2 of 5 (`itf`) only".into(),
+                        ));
+                    }
+                    if !(positive(*b) && *b <= 10.0) {
+                        return Err(crate::Error::Template(
+                            "`bearer_mm` must be above 0 and at most 10 mm (GS1: at least twice the narrow bar)".into(),
+                        ));
+                    }
+                    if *human_readable {
+                        return Err(crate::Error::Template(
+                            "with `bearer_mm`, set `human_readable: false` and print the digits as a text below the frame, e.g. `{{gtin:1 2 5 5 1}}`".into(),
+                        ));
+                    }
+                }
                 if aztec_size.is_some_and(|z| !matches!(z, 1..=99 | 101..=104 | 201..=232)) {
                     return Err(crate::Error::Template(
                         "aztec_size must be 1-99, 101-104 or 201-232".into(),
@@ -621,6 +648,7 @@ impl Template {
                 )));
             }
         }
+        crate::bind::check_formats(el.content())?;
         for name in crate::bind::placeholders(el.content())? {
             if !self.fields.iter().any(|f| f.name == name) {
                 return Err(crate::Error::UndeclaredField(name));

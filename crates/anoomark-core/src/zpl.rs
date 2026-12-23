@@ -263,6 +263,7 @@ impl Template {
                     reverse,
                     rows,
                     error_correction,
+                    bearer_mm,
                 } => {
                     let value = render(content, &values)?;
                     let m = (*module_dots).clamp(1, 10);
@@ -328,7 +329,7 @@ impl Template {
                             } else {
                                 anoomark_zpl::linear::code39(&value, *check_digit)
                             };
-                            checked.map_err(|e| {
+                            let sym = checked.map_err(|e| {
                                 crate::Error::Template(format!("barcode `{value}`: {e}"))
                             })?;
                             let e = if *check_digit { 'Y' } else { 'N' };
@@ -341,6 +342,36 @@ impl Template {
                                 let _ = write!(z, "^BY{m},{r}^B3{o},{e},{h},{hr},N");
                             }
                             field_data(&mut z, "", &value);
+                            if let Some(b) = bearer_mm.filter(|_| itf) {
+                                // GS1 bearer bars: a frame around the bars
+                                // and their 10X quiet zones, its inside
+                                // edge on the top and bottom of the bars.
+                                let narrow = f64::from(m);
+                                let width: f64 = sym
+                                    .elements
+                                    .iter()
+                                    .map(|el| match el {
+                                        anoomark_zpl::linear::Element::Narrow => narrow,
+                                        anoomark_zpl::linear::Element::Wide => narrow * r,
+                                    })
+                                    .sum();
+                                let (t, quiet) = (d(b).max(1), 10 * m);
+                                let (x0, y0) = (d(*x_mm), d(*y_mm));
+                                let (bw, bh) = (width.round() as u32, h);
+                                let (fw, fh) = (bw + 2 * (quiet + t), bh + 2 * t);
+                                let (fx, fy) = match rotation {
+                                    90 | 270 => {
+                                        (x0.saturating_sub(t), y0.saturating_sub(quiet + t))
+                                    }
+                                    _ => (x0.saturating_sub(quiet + t), y0.saturating_sub(t)),
+                                };
+                                let (fw, fh) = if matches!(rotation, 90 | 270) {
+                                    (fh, fw)
+                                } else {
+                                    (fw, fh)
+                                };
+                                let _ = write!(z, "\n^FO{fx},{fy}^GB{fw},{fh},{t},B,0^FS");
+                            }
                         }
                         Symbology::Pdf417 => {
                             // Fix rows and columns, so printer and preview
@@ -555,6 +586,49 @@ mod tests {
                 .unwrap_err()
                 .to_string();
         assert!(e.contains("expected a sequence"), "{e}");
+    }
+
+    #[test]
+    fn itf14_bearer_frame_surrounds_bars_and_quiet_zones() {
+        let t = |extra: &str| {
+            Template::from_json(&format!(
+                r#"{{"name":"t","width_mm":101.6,"height_mm":50.8,
+                "fields":[{{"name":"gtin"}}],
+                "elements":[{{"type":"barcode","symbology":"itf","x_mm":12.5,"y_mm":17.12,
+                  "height_mm":20.75,"module_dots":4,"ratio":2.5,"content":"{{{{gtin}}}}"{extra}}},
+                  {{"type":"text","x_mm":22.5,"y_mm":42.5,"height_mm":5.5,"content":"{{{{gtin:1 2 5 5 1}}}}"}}]}}"#
+            ))
+        };
+        let mut data = Data::new();
+        data.insert("gtin".into(), "10614141000019".into());
+        let z = t(r#","human_readable":false,"bearer_mm":1.75"#)
+            .unwrap()
+            .compile_zpl(&data, 203)
+            .unwrap();
+        // 14 digits at 4 dots, ratio 2.5: start 16 + 7 pairs of 2 digits
+        // (2 x (2 wide + 3 narrow)) 448 + stop 18 = 482 dots of bars; the
+        // frame adds 40 dots of quiet zone and the 14-dot bar each side.
+        assert!(
+            z.contains("^FO100,137^BY4,2.5^B2N,166,N,N,N^FD10614141000019^FS"),
+            "{z}"
+        );
+        assert!(z.contains("^FO46,123^GB590,194,14,B,0^FS"), "{z}");
+        assert!(z.contains("^FD1 06 14141 00001 9^FS"), "{z}");
+        let e = t(r#","bearer_mm":1.75"#)
+            .unwrap()
+            .compile_zpl(&data, 203)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("elements[0] (barcode): with `bearer_mm`, set `human_readable: false`"),
+            "{e}"
+        );
+        let e = t(r#","human_readable":false,"bearer_mm":0"#)
+            .unwrap()
+            .compile_zpl(&data, 203)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("must be above 0"), "{e}");
     }
 
     #[test]
