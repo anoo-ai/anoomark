@@ -14,8 +14,8 @@ categories = ["encoding", "rendering", "parser-implementations"]
 
 [dependencies]
 base64.workspace = true
-datamatrix = "0.3.3"
-miniz_oxide = "0.8"
+datamatrix = "0.4.0"
+miniz_oxide = "0.9"
 qrcode.workspace = true
 
 [lints]
