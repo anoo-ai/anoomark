@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File .\start-poc.ps1 -PrinterAddress 192.168
 - **Keep it running** after the window closes: add `-Detach`.
 - **Pin a version:** add `-Version 0.3.0`. Versions older than v0.3.0 are refused.
 - **Our own testing before v0.3.0:** build main (`cargo build --release -p anoomark-cli -p anoomark-agent`)
-  and add `-BinDir <checkout>	argetelease`. The script warns that this is a test build.
+  and add `-BinDir <checkout>\target\release`. The script warns that this is a test build.
 - **Stable address:** create a named Cloudflare Tunnel and pass `-TunnelToken`
   and `-PublicUrl`. Without a token it uses a temporary `trycloudflare.com`
   URL, which is fine for a first try but changes on every run.
