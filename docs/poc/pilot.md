@@ -1,5 +1,14 @@
 # Pilot: AnooMark for Dynamics 365 on one Windows PC
 
+> **Pre-release, not yet open to customers.** Pilot installs open with release
+> v0.3.0, the first with automatic backups before a new version runs and
+> template restore ([backup-restore.md](../backup-restore.md),
+> [releasing.md](../releasing.md)). That release waits on a real-printer test.
+> Until then the script refuses every release and runs only on a local build
+> (`-BinDir`, below) for our own testing. AnooMark is provided as is, without
+> warranty of any kind (see [LICENSE](../../LICENSE)). Check every label before
+> production use.
+
 One command sets up a pilot on a Windows PC at the plant. It downloads the
 latest release and checks it against the release's `SHA256SUMS`, starts the
 agent and prints a test label. Then it opens an HTTPS tunnel so Dynamics 365
@@ -24,12 +33,14 @@ powershell -ExecutionPolicy Bypass -File .\start-poc.ps1 -PrinterAddress 192.168
   and saves every label as `.zpl` and `.svg` in `%LOCALAPPDATA%\AnooMark\poc\printed`.
 - **First test without D365:** add `-NoTunnel`. It prints the test label and stops.
 - **Keep it running** after the window closes: add `-Detach`.
-- **Pin a version:** add `-Version 0.2.0`.
+- **Pin a version:** add `-Version 0.3.0`. Versions older than v0.3.0 are refused.
+- **Our own testing before v0.3.0:** build main (`cargo build --release -p anoomark-cli -p anoomark-agent`)
+  and add `-BinDir <checkout>	argetelease`. The script warns that this is a test build.
 - **Stable address:** create a named Cloudflare Tunnel and pass `-TunnelToken`
   and `-PublicUrl`. Without a token it uses a temporary `trycloudflare.com`
   URL, which is fine for a first try but changes on every run.
 
-The script stops with an error if the download's checksum does not match, if
+The script stops with an error if the release is older than v0.3.0, if the download's checksum does not match, if
 the agent refuses the test label, or if the label does not reach the emulator.
 
 ## 2. What it prints
@@ -66,5 +77,5 @@ the Warehouse Management app, and the label prints.
   [the service installer](../install.md).
 - One PC, and one printer per run. Add more `[[printers]]` to
   `%LOCALAPPDATA%\AnooMark\poc\agent.toml` by hand.
-- As of 23 Dec 2026, the latest release (v0.2.0) has not yet been tested
-  against a real Zebra printer. The emulator path is tested.
+- As of 23 Dec 2026 no release meets the v0.3.0 minimum, and the pilot path has
+  been tested only with the printer emulator, not a real Zebra.

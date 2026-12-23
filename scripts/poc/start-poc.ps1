@@ -15,7 +15,8 @@
 param(
   [string] $PrinterAddress = "",   # 192.168.1.50:9100, or device:\\localhost\ZebraShare; empty = printer emulator
   [string] $PrinterName = "DOCK-01",
-  [string] $Version = "",          # release, e.g. 0.2.0; empty = local build in a checkout, else the latest release
+  [string] $Version = "",          # release, e.g. 0.3.0; empty = local build in a checkout, else the latest release
+  [string] $BinDir = "",           # folder with anoomark.exe + anoomark-agent.exe from a local build (our own testing only)
   [string] $TunnelToken = "",
   [string] $PublicUrl = "",        # named tunnel hostname to check, e.g. https://poc.anoo.ai
   [int]    $Port = 8080,
@@ -26,12 +27,32 @@ $ErrorActionPreference = "Stop"
 $home_ = Join-Path $env:LOCALAPPDATA "AnooMark\poc"
 New-Item -ItemType Directory -Force -Path $home_, "$home_\spool" | Out-Null
 
-# 1. Binaries: a local build in a checkout, else a release checked against SHA256SUMS
-if (-not $Version -and -not (Test-Path "Cargo.toml")) {
+# 1. Binaries: -BinDir, a local build in a checkout, else a release checked against SHA256SUMS.
+# Releases before $MinRelease lack the safeguards a plant PC needs (backup before a
+# new version runs, template restore, release requirements: docs/backup-restore.md,
+# docs/releasing.md), so they are refused.
+$MinRelease = [version]"0.3.0"
+if ($BinDir) {
+  if (-not (Test-Path "$BinDir\anoomark-agent.exe") -or -not (Test-Path "$BinDir\anoomark.exe")) {
+    throw "-BinDir $BinDir must hold anoomark.exe and anoomark-agent.exe (cargo build --release -p anoomark-cli -p anoomark-agent)"
+  }
+  $bin = (Resolve-Path $BinDir).Path
+  Write-Warning "Using local binaries from $bin. This is a test build, not a release: do not use it at a customer site."
+} elseif (-not $Version -and -not (Test-Path "Cargo.toml")) {
   $Version = (Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/anoo-ai/anoomark/releases/latest").tag_name.TrimStart("v")
-  Write-Host "Using the latest release: v$Version"
+  Write-Host "Latest release: v$Version"
 }
-if ($Version) {
+if (-not $BinDir -and $Version) {
+  $parsed = $null
+  if (-not [version]::TryParse(($Version -replace '-.*$', ''), [ref]$parsed)) { throw "Not a release version: $Version" }
+  if ($parsed -lt $MinRelease) {
+    throw ("v$Version predates the pilot safeguards (automatic backups and template restore). " +
+      "Pilot installs need v$MinRelease or later, which is not out yet. For our own testing, build main and pass -BinDir.")
+  }
+}
+if ($BinDir) {
+  # binaries chosen above
+} elseif ($Version) {
   $name = "anoomark-$Version-x86_64-pc-windows-msvc"
   $dir  = Join-Path $home_ $name
   $zip  = "$dir.zip"
