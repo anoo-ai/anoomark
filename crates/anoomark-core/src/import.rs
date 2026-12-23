@@ -105,6 +105,7 @@ fn barcode(
         rows: None,
         error_correction: None,
         bearer_mm: None,
+        bearer_quiet_mm: None,
     }
 }
 
