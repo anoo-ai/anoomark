@@ -10,6 +10,14 @@ pub type Data = BTreeMap<String, String>;
 
 /// Return the placeholder names in `s`, in order of appearance.
 pub(crate) fn placeholders(s: &str) -> Result<Vec<String>> {
+    Ok(inner(s)?
+        .into_iter()
+        .map(|p| split(p).0.to_string())
+        .collect())
+}
+
+/// The text inside each `{{ }}` of `s`.
+fn inner(s: &str) -> Result<Vec<&str>> {
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(start) = rest.find("{{") {
@@ -17,10 +25,43 @@ pub(crate) fn placeholders(s: &str) -> Result<Vec<String>> {
         let end = after
             .find("}}")
             .ok_or_else(|| Error::UnterminatedPlaceholder(s.to_string()))?;
-        out.push(after[..end].trim().to_string());
+        out.push(&after[..end]);
         rest = &after[end + 2..];
     }
     Ok(out)
+}
+
+/// A placeholder's field name and its digit grouping, if any:
+/// `gtin:1 2 5 5 1` prints `10614141000019` as `1 06 14141 00001 9`, as
+/// GTINs are written under ITF-14 barcodes.
+fn split(p: &str) -> (&str, Option<&str>) {
+    match p.split_once(':') {
+        Some((name, groups)) => (name.trim(), Some(groups.trim())),
+        None => (p.trim(), None),
+    }
+}
+
+/// Group sizes from `1 2 5 5 1`.
+fn groups(name: &str, spec: &str) -> Result<Vec<usize>> {
+    let g: Option<Vec<usize>> = spec
+        .split_whitespace()
+        .map(|n| n.parse().ok().filter(|&n| n > 0))
+        .collect();
+    g.filter(|g| !g.is_empty()).ok_or_else(|| {
+        Error::Template(format!(
+            "`{{{{{name}:{spec}}}}}`: after the colon, give group sizes separated by spaces, e.g. `{{{{{name}:1 2 5 5 1}}}}`"
+        ))
+    })
+}
+
+/// Check the grouping of every placeholder in `s`.
+pub(crate) fn check_formats(s: &str) -> Result<()> {
+    for p in inner(s)? {
+        if let (name, Some(spec)) = split(p) {
+            groups(name, spec)?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve every declared field against `data`, applying defaults and
@@ -125,11 +166,34 @@ pub(crate) fn render(s: &str, values: &Data) -> Result<String> {
         let end = after
             .find("}}")
             .ok_or_else(|| Error::UnterminatedPlaceholder(s.to_string()))?;
-        let name = after[..end].trim();
+        let (name, spec) = split(&after[..end]);
         let v = values
             .get(name)
             .ok_or_else(|| Error::UndeclaredField(name.to_string()))?;
-        out.push_str(v);
+        match spec {
+            None => out.push_str(v),
+            Some(spec) => {
+                let g = groups(name, spec)?;
+                let chars: Vec<char> = v.chars().collect();
+                let total: usize = g.iter().sum();
+                if total != chars.len() {
+                    return Err(Error::Template(format!(
+                        "`{{{{{name}:{spec}}}}}` groups {total} characters, but `{name}` is `{v}` ({} characters)",
+                        chars.len()
+                    )));
+                }
+                let mut at = 0;
+                let parts: Vec<String> = g
+                    .iter()
+                    .map(|n| {
+                        let p: String = chars[at..at + n].iter().collect();
+                        at += n;
+                        p
+                    })
+                    .collect();
+                out.push_str(&parts.join(" "));
+            }
+        }
         rest = &after[end + 2..];
     }
     out.push_str(rest);
@@ -214,5 +278,23 @@ mod tests {
         let mut v = Data::new();
         v.insert("a".into(), "1".into());
         assert_eq!(render("x{{a}}y{{ a }}", &v).unwrap(), "x1y1");
+    }
+
+    #[test]
+    fn digits_are_grouped_as_printed_under_a_barcode() {
+        let mut v = Data::new();
+        v.insert("gtin".into(), "10614141000019".into());
+        assert_eq!(
+            render("{{gtin:1 2 5 5 1}}", &v).unwrap(),
+            "1 06 14141 00001 9"
+        );
+        assert_eq!(
+            placeholders("{{ gtin : 1 2 5 5 1 }}").unwrap(),
+            vec!["gtin"]
+        );
+        let e = render("{{gtin:1 2 5 5}}", &v).unwrap_err().to_string();
+        assert!(e.contains("groups 13 characters"), "{e}");
+        assert!(check_formats("{{gtin:x}}").is_err());
+        assert!(check_formats("{{gtin:0 14}}").is_err());
     }
 }

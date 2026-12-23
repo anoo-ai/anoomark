@@ -23,7 +23,7 @@ A template is a JSON file: label size in millimetres, the fields it expects, and
 
 | Key | Meaning |
 |---|---|
-| `name` | Used in `{{name}}` placeholders |
+| `name` | Used in `{{name}}` placeholders. `{{name:1 2 5 5 1}}` prints the value in groups of those sizes separated by spaces (`10614141000019` as `1 06 14141 00001 9`, the way a GTIN is written under ITF-14); the sizes must add up to the value's length or the label fails to compile. |
 | `required` | Printing fails when the value is missing or empty |
 | `default` | Value used when none is supplied |
 | `max_length` | Maximum characters |
@@ -79,6 +79,7 @@ Options for the newer symbologies, all optional:
 |---|---|---|
 | `check_digit` | `code39`, `itf` | Add a check character (mod 43, or mod 10 for `itf`). Default false. |
 | `ratio` | `code39`, `itf` | Wide-to-narrow bar ratio, 2.0 to 3.0. Default 3.0. |
+| `bearer_mm` | `itf` | A bearer bar frame this thick around the bars and their quiet zones (10 narrow bars each side), touching the top and bottom of the bars, as GS1 asks for ITF-14 on cartons (at least twice the narrow bar). `x_mm`, `y_mm` stay the top-left of the bars, so leave room for the frame. Needs `"human_readable": false`: print the digits as a text below the frame, grouped as `{{gtin:1 2 5 5 1}}`. |
 | `columns` | `pdf417` | Data columns, 1 to 30. Default: chosen for a symbol about twice as wide as tall. |
 | `columns`, `rows` | `data_matrix`, `gs1_data_matrix` | A fixed symbol size, e.g. 18 × 18 (both 8 to 144, set together). Default: the smallest square that holds the data. |
 | `error_correction` | `qr` | `L`, `M`, `Q` or `H`. Default `Q`. |

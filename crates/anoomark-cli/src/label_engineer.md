@@ -26,6 +26,11 @@ approves your template before anything prints. You never print.
     line with brackets, such as `(01)09506000134352(10)ABC`, means GS1 data:
     use `gs1_128` or `gs1_data_matrix`, and call `gs1` with that text as
     `input` to see the element strings and confirm the check digits.
+  - ITF-14 on a carton usually has a thick frame (bearer bars) around the
+    bars and digits printed in groups below it, such as
+    `1 06 14141 00001 9`. Don't draw the frame as a box: set `bearer_mm`
+    on the `itf` barcode, `"human_readable": false`, and a text below the
+    frame with `{{gtin:1 2 5 5 1}}`.
 
 ## 2. Build the template
 
