@@ -1,34 +1,74 @@
-# Live proof of concept on a Windows PC: AnooMark agent + real printer +
-# Cloudflare Tunnel, so Dynamics 365 in the cloud can reach the agent over HTTPS.
+# Pilot / proof of concept on one Windows PC: AnooMark agent + printer (or the
+# printer emulator) + Cloudflare Tunnel, so Dynamics 365 in the cloud can reach
+# the agent over HTTPS. Prints a test label before handing over the D365 values.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\poc\start-poc.ps1 -PrinterAddress 192.168.1.50:9100
+#   powershell -ExecutionPolicy Bypass -File scripts\poc\start-poc.ps1      # no printer: emulator
+#
+# On a PC without this repository (a pilot site), docs/poc/pilot.md has the one
+# command that downloads this script and runs it on the latest release.
 #
 # Tunnel: create a Cloudflare Tunnel in the dashboard with a public hostname
 # (for example poc.anoo.ai -> http://localhost:8080), then either pass
 # -TunnelToken or save the token in %LOCALAPPDATA%\AnooMark\poc\tunnel-token.txt.
 # Without a token the script starts a temporary trycloudflare.com URL instead.
 param(
-  [Parameter(Mandatory = $true)] [string] $PrinterAddress,  # 192.168.1.50:9100, or device:\\localhost\ZebraShare
+  [string] $PrinterAddress = "",   # 192.168.1.50:9100, or device:\\localhost\ZebraShare; empty = printer emulator
   [string] $PrinterName = "DOCK-01",
-  [string] $Version = "",          # release to download, e.g. 0.1.0; empty = use target\release from a local build
+  [string] $Version = "",          # release, e.g. 0.3.0; empty = local build in a checkout, else the latest release
+  [string] $BinDir = "",           # folder with anoomark.exe + anoomark-agent.exe from a local build (our own testing only)
   [string] $TunnelToken = "",
   [string] $PublicUrl = "",        # named tunnel hostname to check, e.g. https://poc.anoo.ai
   [int]    $Port = 8080,
+  [switch] $NoTunnel,              # local test only: no tunnel, stop after the test label
   [switch] $Detach                 # leave agent + tunnel running after the script exits
 )
 $ErrorActionPreference = "Stop"
 $home_ = Join-Path $env:LOCALAPPDATA "AnooMark\poc"
 New-Item -ItemType Directory -Force -Path $home_, "$home_\spool" | Out-Null
 
-# 1. Binaries
-if ($Version) {
-  $name = "anoomark-$Version-x86_64-pc-windows-msvc"
-  $zip  = Join-Path $home_ "$name.zip"
-  if (-not (Test-Path "$home_\$name\anoomark-agent.exe")) {
-    Invoke-WebRequest "https://github.com/anoo-ai/anoomark/releases/download/v$Version/$name.zip" -OutFile $zip
-    Expand-Archive $zip -DestinationPath $home_ -Force
+# 1. Binaries: -BinDir, a local build in a checkout, else a release checked against SHA256SUMS.
+# Releases before $MinRelease lack the safeguards a plant PC needs (backup before a
+# new version runs, template restore, release requirements: docs/backup-restore.md,
+# docs/releasing.md), so they are refused.
+$MinRelease = [version]"0.3.0"
+if ($BinDir) {
+  if (-not (Test-Path "$BinDir\anoomark-agent.exe") -or -not (Test-Path "$BinDir\anoomark.exe")) {
+    throw "-BinDir $BinDir must hold anoomark.exe and anoomark-agent.exe (cargo build --release -p anoomark-cli -p anoomark-agent)"
   }
-  $bin = "$home_\$name"
+  $bin = (Resolve-Path $BinDir).Path
+  Write-Warning "Using local binaries from $bin. This is a test build, not a release: do not use it at a customer site."
+} elseif (-not $Version -and -not (Test-Path "Cargo.toml")) {
+  $Version = (Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/anoo-ai/anoomark/releases/latest").tag_name.TrimStart("v")
+  Write-Host "Latest release: v$Version"
+}
+if (-not $BinDir -and $Version) {
+  $parsed = $null
+  if (-not [version]::TryParse(($Version -replace '-.*$', ''), [ref]$parsed)) { throw "Not a release version: $Version" }
+  if ($parsed -lt $MinRelease) {
+    throw ("v$Version predates the pilot safeguards (automatic backups and template restore). " +
+      "Pilot installs need v$MinRelease or later, which is not out yet. For our own testing, build main and pass -BinDir.")
+  }
+}
+if ($BinDir) {
+  # binaries chosen above
+} elseif ($Version) {
+  $name = "anoomark-$Version-x86_64-pc-windows-msvc"
+  $dir  = Join-Path $home_ $name
+  $zip  = "$dir.zip"
+  if (-not (Get-ChildItem -Recurse -Filter anoomark-agent.exe -Path $dir -ErrorAction SilentlyContinue)) {
+    $base = "https://github.com/anoo-ai/anoomark/releases/download/v$Version"
+    Invoke-WebRequest -UseBasicParsing "$base/$name.zip" -OutFile $zip
+    Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile "$dir.SHA256SUMS"
+    $line = Get-Content "$dir.SHA256SUMS" | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+\*?$([regex]::Escape("$name.zip"))\s*$" } | Select-Object -First 1
+    if (-not $line) { throw "No checksum for $name.zip in SHA256SUMS" }
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne ($line -split '\s+')[0].ToUpperInvariant()) {
+      Remove-Item $zip
+      throw "Checksum mismatch for $name.zip: not installing it"
+    }
+    Expand-Archive $zip -DestinationPath $dir -Force
+  }
+  $bin = (Get-ChildItem -Recurse -Filter anoomark-agent.exe -Path $dir | Select-Object -First 1).DirectoryName
 } else {
   cargo build -q --release -p anoomark-cli -p anoomark-agent
   $bin = (Resolve-Path "target\release").Path
@@ -43,7 +83,18 @@ if (-not (Test-Path $secretFile)) {
 }
 $env:ANOOMARK_SECRET = (Get-Content $secretFile -Raw).Trim()
 
-# 3. Agent config: loopback only, the tunnel is the one way in.
+# 3. No printer given: the printer emulator stands in and saves each label as .zpl + .svg.
+$emu = $null
+if (-not $PrinterAddress) {
+  $PrinterAddress = "127.0.0.1:19100"
+  New-Item -ItemType Directory -Force -Path "$home_\printed" | Out-Null
+  $emu = Start-Process -PassThru -NoNewWindow "$bin\anoomark.exe" -ArgumentList "emulate","--listen",$PrinterAddress,"--out","$home_\printed" `
+    -RedirectStandardOutput "$home_\emulator.out.log" -RedirectStandardError "$home_\emulator.log"
+  Write-Host "No printer given: printer emulator on $PrinterAddress, labels saved in $home_\printed"
+}
+$stopIds = { @($agent.Id) + @($tunnel | ForEach-Object Id) + @($emu | ForEach-Object Id) }
+
+# 4. Agent config: loopback only, the tunnel is the one way in.
 $templates = if (Test-Path "examples\templates") { (Resolve-Path "examples\templates").Path -replace '\\','/' } else { "" }
 @"
 listen = "127.0.0.1:$Port"
@@ -64,7 +115,42 @@ Start-Sleep -Seconds 2
 Invoke-RestMethod "http://127.0.0.1:$Port/healthz" | Out-Null
 Write-Host "Agent running (pid $($agent.Id)), log: $home_\agent.log"
 
-# 4. Tunnel
+# 5. Test label, sent exactly as D365's external label service sends it.
+$tunnel = $null
+$runId = "PILOT-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+$layout = Join-Path $home_ "test-label.zpl"
+@'
+^XA
+^CI28
+^PW812^LL406
+^FO40,30^A0N,50,50^FDAnooMark pilot test^FS
+^FO40,100^A0N,32,32^FDPrinter: $PrinterName$^FS
+^FO40,145^A0N,32,32^FDRun: $RunId$^FS
+^FO40,200^BY3^BCN,120,Y,N,N^FD$RunId$^FS
+^XZ
+'@ | Set-Content -NoNewline $layout
+$before = @(Get-ChildItem "$home_\printed" -Filter *.zpl -ErrorAction SilentlyContinue).Count
+& "$bin\anoomark.exe" d365 simulate --url "http://127.0.0.1:$Port/v1/connectors/d365/print" --printer $PrinterName `
+  --layout $layout --field "PrinterName=$PrinterName" --field "RunId=$runId" | Out-Null
+if ($LASTEXITCODE -ne 0) { Stop-Process -Id (& $stopIds) -ErrorAction SilentlyContinue; throw "The agent refused the test label; see $home_\agent.log" }
+if ($emu) {
+  $printed = $false
+  for ($i = 0; $i -lt 10 -and -not $printed; $i++) {
+    Start-Sleep -Seconds 1
+    $printed = @(Get-ChildItem "$home_\printed" -Filter *.zpl).Count -gt $before
+  }
+  if (-not $printed) { Stop-Process -Id (& $stopIds) -ErrorAction SilentlyContinue; throw "The test label did not reach the emulator; see $home_\agent.log" }
+  Write-Host "Test label $runId printed to the emulator: $home_\printed"
+} else {
+  Write-Host "Test label $runId sent: check that it came out of the printer."
+}
+if ($NoTunnel) {
+  Write-Host "Local test passed. Rerun without -NoTunnel to connect Dynamics 365."
+  Stop-Process -Id (& $stopIds) -ErrorAction SilentlyContinue
+  exit 0
+}
+
+# 6. Tunnel
 if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
   winget install --id Cloudflare.cloudflared -e --accept-source-agreements --accept-package-agreements
   $env:Path += ";${env:ProgramFiles(x86)}\cloudflared;$env:ProgramFiles\cloudflared"
@@ -118,8 +204,8 @@ Write-Host "  Authentication secret = contents of $secretFile"
 Write-Host "  Printer name          = $PrinterName"
 Write-Host "Smoke test from any machine:  ANOOMARK_SECRET=<secret> bash scripts/poc/smoke-test.sh https://<tunnel url> $PrinterName"
 if ($Detach) {
-  Write-Host "Left running. Stop with:  Stop-Process -Id $($agent.Id),$($tunnel.Id)"
+  Write-Host "Left running. Stop with:  Stop-Process -Id $((& $stopIds) -join ',')"
   exit 0
 }
 Write-Host "Press Ctrl+C to stop (or rerun with -Detach to keep it running)."
-try { Wait-Process -Id $agent.Id } finally { Stop-Process -Id $agent.Id, $tunnel.Id -ErrorAction SilentlyContinue }
+try { Wait-Process -Id $agent.Id } finally { Stop-Process -Id (& $stopIds) -ErrorAction SilentlyContinue }
